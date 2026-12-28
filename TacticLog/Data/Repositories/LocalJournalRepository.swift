@@ -1,0 +1,315 @@
+import Foundation
+import SwiftData
+
+/// SwiftData-backed repository used for guest mode.
+/// All writes go to the on-device store; network sync is added in
+/// Milestone 2 without changing the call sites.
+@MainActor
+final class LocalJournalRepository: JournalRepository {
+    private let container: ModelContainer
+    /// Stable identity for guest mode. Replaced by the Supabase user id
+    /// once authentication is introduced.
+    private let guestUserId: UUID
+
+    init(container: ModelContainer) {
+        self.container = container
+        self.guestUserId = LocalJournalRepository.loadOrCreateGuestUserId()
+    }
+
+    var currentUserId: UUID { guestUserId }
+
+    // MARK: - Journal lifecycle
+
+    func journal(forFixtureId fixtureId: Int) async throws -> MatchJournal? {
+        let records = try fetchJournalRecords()
+        guard let record = records.first(where: { $0.fixtureId == fixtureId }) else { return nil }
+        return try Self.domainJournal(from: record)
+    }
+
+    @discardableResult
+    func startAnalysis(for match: FootballMatch) async throws -> MatchJournal {
+        let context = container.mainContext
+        let existing = try fetchJournalRecords().first { $0.fixtureId == match.providerFixtureId }
+        if let existing {
+            return try Self.domainJournal(from: existing)
+        }
+
+        let now = Date()
+        let journalID = UUID()
+        let snapshotInfo = MatchSnapshotInfo(
+            fixtureId: match.providerFixtureId,
+            homeTeamName: match.homeTeam.name,
+            homeTeamCode: match.homeTeam.code,
+            awayTeamName: match.awayTeam.name,
+            awayTeamCode: match.awayTeam.code,
+            competitionName: match.competition.name,
+            kickoffDate: match.kickoffDate
+        )
+        let data: Data
+        do {
+            data = try JSONEncoder.tacticLog.encode(snapshotInfo)
+        } catch {
+            throw JournalRepositoryError.encodingFailed
+        }
+
+        let record = JournalRecord(
+            id: journalID,
+            userId: guestUserId,
+            fixtureId: match.providerFixtureId,
+            analysisStatusRaw: AnalysisStatus.inProgress.rawValue,
+            currentPhaseRaw: AnalysisPhase.preMatch.rawValue,
+            createdAt: now,
+            updatedAt: now,
+            matchSnapshotData: data
+        )
+        context.insert(record)
+        try context.save()
+        return MatchJournal(
+            id: journalID,
+            userId: guestUserId,
+            fixtureId: match.providerFixtureId,
+            createdAt: now,
+            updatedAt: now
+        )
+    }
+
+    func addNote(_ note: MatchNote) async throws {
+        let context = container.mainContext
+        guard let journal = try fetchJournalRecords().first(where: { $0.id == note.journalId }) else {
+            throw JournalRepositoryError.journalNotFound(note.journalId)
+        }
+        var playerData: Data?
+        if let playerRef = note.playerRef {
+            do {
+                playerData = try JSONEncoder.tacticLog.encode(playerRef)
+            } catch {
+                throw JournalRepositoryError.encodingFailed
+            }
+        }
+        let record = NoteRecord(
+            id: note.id,
+            minute: note.minute,
+            categoryRaw: note.category.rawValue,
+            tagsRaw: note.additionalTags.map(\.rawValue),
+            teamRefRaw: note.teamRef.rawValue,
+            playerRefData: playerData,
+            content: note.content,
+            createdAt: note.createdAt
+        )
+        journal.notes.append(record)
+        journal.updatedAt = .now
+        try context.save()
+    }
+
+    func addSnapshot(_ snapshot: TacticalSnapshot) async throws {
+        let context = container.mainContext
+        guard let journal = try fetchJournalRecords().first(where: { $0.id == snapshot.journalId }) else {
+            throw JournalRepositoryError.journalNotFound(snapshot.journalId)
+        }
+        let payloadData: Data
+        do {
+            payloadData = try JSONEncoder.tacticLog.encode(snapshot.payload)
+        } catch {
+            throw JournalRepositoryError.encodingFailed
+        }
+        let record = SnapshotRecord(
+            id: snapshot.id,
+            teamSideRaw: snapshot.teamSide.rawValue,
+            minute: snapshot.minute,
+            phaseRaw: snapshot.phase.rawValue,
+            payloadData: payloadData,
+            note: snapshot.note,
+            createdAt: snapshot.createdAt
+        )
+        journal.snapshots.append(record)
+        journal.updatedAt = .now
+        try context.save()
+    }
+
+    func updatePhase(_ phase: AnalysisPhase, for journalId: UUID) async throws {
+        let context = container.mainContext
+        guard let journal = try fetchJournalRecord(id: journalId) else {
+            throw JournalRepositoryError.journalNotFound(journalId)
+        }
+        journal.currentPhaseRaw = phase.rawValue
+        journal.updatedAt = .now
+        try context.save()
+    }
+
+    func markCompleted(journalId: UUID) async throws {
+        let context = container.mainContext
+        guard let journal = try fetchJournalRecord(id: journalId) else {
+            throw JournalRepositoryError.journalNotFound(journalId)
+        }
+        journal.analysisStatusRaw = AnalysisStatus.completed.rawValue
+        journal.currentPhaseRaw = AnalysisPhase.postMatch.rawValue
+        journal.updatedAt = .now
+        try context.save()
+    }
+
+    func reopen(journalId: UUID) async throws {
+        let context = container.mainContext
+        guard let journal = try fetchJournalRecord(id: journalId) else {
+            throw JournalRepositoryError.journalNotFound(journalId)
+        }
+        journal.analysisStatusRaw = AnalysisStatus.inProgress.rawValue
+        journal.updatedAt = .now
+        try context.save()
+    }
+
+    // MARK: - Queries
+
+    func allEntries() async throws -> [JournalEntry] {
+        let records = try fetchJournalRecords().sorted { $0.updatedAt > $1.updatedAt }
+        return try records.map { record in
+            let info: MatchSnapshotInfo
+            do {
+                info = try JSONDecoder.tacticLog.decode(MatchSnapshotInfo.self, from: record.matchSnapshotData)
+            } catch {
+                throw JournalRepositoryError.decodingFailed
+            }
+            return JournalEntry(
+                journal: try Self.domainJournal(from: record),
+                matchInfo: info,
+                noteCount: record.notes.count,
+                snapshotCount: record.snapshots.count
+            )
+        }
+    }
+
+    func notes(journalId: UUID) async throws -> [MatchNote] {
+        guard let record = try fetchJournalRecord(id: journalId) else {
+            throw JournalRepositoryError.journalNotFound(journalId)
+        }
+        return try record.notes
+            .sorted { $0.createdAt < $1.createdAt }
+            .map { try Self.domainNote(from: $0, journalId: journalId) }
+    }
+
+    func snapshots(journalId: UUID) async throws -> [TacticalSnapshot] {
+        guard let record = try fetchJournalRecord(id: journalId) else {
+            throw JournalRepositoryError.journalNotFound(journalId)
+        }
+        return try record.snapshots
+            .sorted { $0.createdAt < $1.createdAt }
+            .map { try Self.domainSnapshot(from: $0, journalId: journalId) }
+    }
+
+    func snapshot(id: UUID) async throws -> TacticalSnapshot? {
+        let context = container.mainContext
+        let descriptor = FetchDescriptor<SnapshotRecord>(predicate: #Predicate { $0.id == id })
+        guard let record = try context.fetch(descriptor).first else { return nil }
+        guard let journalId = record.journal?.id else { return nil }
+        return try Self.domainSnapshot(from: record, journalId: journalId)
+    }
+
+    // MARK: - Helpers
+
+    private func fetchJournalRecords() throws -> [JournalRecord] {
+        let currentGuestID = guestUserId
+        let descriptor = FetchDescriptor<JournalRecord>(predicate: #Predicate { $0.userId == currentGuestID })
+        return try container.mainContext.fetch(descriptor)
+    }
+
+    private func fetchJournalRecord(id: UUID) throws -> JournalRecord? {
+        try fetchJournalRecords().first { $0.id == id }
+    }
+
+    private static func domainJournal(from record: JournalRecord) throws -> MatchJournal {
+        guard
+            let status = AnalysisStatus(rawValue: record.analysisStatusRaw),
+            let phase = AnalysisPhase(rawValue: record.currentPhaseRaw)
+        else {
+            throw JournalRepositoryError.decodingFailed
+        }
+        return MatchJournal(
+            id: record.id,
+            userId: record.userId,
+            fixtureId: record.fixtureId,
+            analysisStatus: status,
+            currentPhase: phase,
+            createdAt: record.createdAt,
+            updatedAt: record.updatedAt
+        )
+    }
+
+    private static func domainNote(from record: NoteRecord, journalId: UUID) throws -> MatchNote {
+        guard let category = ObservationCategory(rawValue: record.categoryRaw),
+              let teamRef = ObservedTeam(rawValue: record.teamRefRaw)
+        else {
+            throw JournalRepositoryError.decodingFailed
+        }
+        let tags = record.tagsRaw.compactMap { ObservationTag(rawValue: $0) }
+        var playerRef: MatchNote.PlayerReference?
+        if let data = record.playerRefData {
+            do {
+                playerRef = try JSONDecoder.tacticLog.decode(MatchNote.PlayerReference.self, from: data)
+            } catch {
+                throw JournalRepositoryError.decodingFailed
+            }
+        }
+        return MatchNote(
+            id: record.id,
+            journalId: journalId,
+            minute: record.minute,
+            category: category,
+            additionalTags: tags,
+            teamRef: teamRef,
+            playerRef: playerRef,
+            content: record.content,
+            createdAt: record.createdAt
+        )
+    }
+
+    private static func domainSnapshot(from record: SnapshotRecord, journalId: UUID) throws -> TacticalSnapshot {
+        guard
+            let teamSide = TeamSide(rawValue: record.teamSideRaw),
+            let phase = GamePhase(rawValue: record.phaseRaw)
+        else {
+            throw JournalRepositoryError.decodingFailed
+        }
+        let payload: SnapshotPayload
+        do {
+            payload = try JSONDecoder.tacticLog.decode(SnapshotPayload.self, from: record.payloadData)
+        } catch {
+            throw JournalRepositoryError.decodingFailed
+        }
+        return TacticalSnapshot(
+            id: record.id,
+            journalId: journalId,
+            teamSide: teamSide,
+            minute: record.minute,
+            phase: phase,
+            payload: payload,
+            note: record.note,
+            createdAt: record.createdAt
+        )
+    }
+
+    private static func loadOrCreateGuestUserId() -> UUID {
+        let key = "tacticlog.guest.userId"
+        if let stored = UserDefaults.standard.string(forKey: key), let uuid = UUID(uuidString: stored) {
+            return uuid
+        }
+        let uuid = UUID()
+        UserDefaults.standard.set(uuid.uuidString, forKey: key)
+        return uuid
+    }
+}
+
+extension JSONEncoder {
+    /// Shared encoder for persisted payloads: stable ISO8601 dates.
+    static var tacticLog: JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
+    }
+}
+
+extension JSONDecoder {
+    static var tacticLog: JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }
+}

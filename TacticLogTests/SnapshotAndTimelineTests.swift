@@ -1,0 +1,106 @@
+import Testing
+import Foundation
+@testable import TacticLog
+
+struct SnapshotPayloadCodableTests {
+    @Test("Full payload with every annotation kind round-trips through JSON")
+    func roundTrip() throws {
+        let payload = SnapshotPayload(
+            formationLabel: "4-3-3",
+            players: [
+                PlacedPlayer(playerId: 1, shirtNumber: 1, name: "Raya", position: NormalizedPoint(x: 0.5, y: 0.95)),
+                PlacedPlayer(playerId: 7, shirtNumber: 7, name: "Saka", position: NormalizedPoint(x: 0.88, y: 0.35)),
+            ],
+            annotations: [
+                .arrow(kind: .pass, points: [NormalizedPoint(x: 0.3, y: 0.6), NormalizedPoint(x: 0.6, y: 0.4)], colorHex: 0x35D07F),
+                .arrow(kind: .run, points: [NormalizedPoint(x: 0.2, y: 0.5), NormalizedPoint(x: 0.35, y: 0.25), NormalizedPoint(x: 0.55, y: 0.15)], colorHex: nil),
+                .zone(shape: .rectangle, points: [NormalizedPoint(x: 0.05, y: 0.1), NormalizedPoint(x: 0.45, y: 0.4)], label: "Pressing trap"),
+                .highlight(shape: .ellipse, points: [NormalizedPoint(x: 0.4, y: 0.45), NormalizedPoint(x: 0.6, y: 0.55)], colorHex: 0xF5B942),
+            ]
+        )
+
+        let data = try JSONEncoder.tacticLog.encode(payload)
+        let decoded = try JSONDecoder.tacticLog.decode(SnapshotPayload.self, from: data)
+
+        #expect(decoded == payload)
+        #expect(decoded.schemaVersion == SnapshotPayload.currentSchemaVersion)
+        #expect(decoded.players.count == 2)
+        #expect(decoded.players[1].position == NormalizedPoint(x: 0.88, y: 0.35))
+    }
+
+    @Test("Empty payload serializes and restores")
+    func emptyPayload() throws {
+        let payload = SnapshotPayload(formationLabel: nil, players: [], annotations: [])
+        let data = try JSONEncoder.tacticLog.encode(payload)
+        let decoded = try JSONDecoder.tacticLog.decode(SnapshotPayload.self, from: data)
+        #expect(decoded == payload)
+    }
+}
+
+struct TimelineSorterTests {
+    private func journal() -> MatchJournal {
+        MatchJournal(userId: UUID(), fixtureId: 1)
+    }
+
+    private func note(minute: Int?, content: String = "note") -> MatchNote {
+        MatchNote(journalId: journal().id, minute: minute, category: .general, content: content)
+    }
+
+    private func event(id: Int, minute: Int?) -> MatchEvent {
+        MatchEvent(id: id, minute: minute, type: .goal, teamSide: .home, primaryPlayerName: nil, detail: nil)
+    }
+
+    @Test("Items sort by minute ascending")
+    func ascending() {
+        let items: [TimelineItem] = [
+            .matchEvent(event(id: 1, minute: 61)),
+            .observation(note(minute: 14)),
+            .matchEvent(event(id: 2, minute: 22)),
+        ]
+        let sorted = TimelineSorter.sorted(items)
+        #expect(sorted.compactMap(\.minute) == [14, 22, 61])
+    }
+
+    @Test("Descending reverses the chronological order")
+    func descending() {
+        let items: [TimelineItem] = [
+            .matchEvent(event(id: 1, minute: 5)),
+            .observation(note(minute: 30)),
+        ]
+        let sorted = TimelineSorter.sorted(items, direction: .descending)
+        #expect(sorted.compactMap(\.minute) == [30, 5])
+    }
+
+    @Test("Minute-less items group at the top")
+    func minutelessFirst() {
+        let items: [TimelineItem] = [
+            .matchEvent(event(id: 1, minute: 10)),
+            .observation(note(minute: nil)),
+        ]
+        let sorted = TimelineSorter.sorted(items)
+        #expect(sorted.first?.minute == nil)
+    }
+
+    @Test("Same-minute ties break on kind priority: event, snapshot, observation")
+    func deterministicTieBreak() {
+        let snapshot = TacticalSnapshot(
+            journalId: journal().id,
+            teamSide: .home,
+            minute: 34,
+            phase: .inPossession,
+            payload: SnapshotPayload(formationLabel: nil, players: [], annotations: [])
+        )
+        let items: [TimelineItem] = [
+            .observation(note(minute: 34)),
+            .matchEvent(event(id: 9, minute: 34)),
+            .snapshot(snapshot),
+        ]
+        let sorted = TimelineSorter.sorted(items)
+        switch (sorted[0], sorted[1], sorted[2]) {
+        case (.matchEvent, .snapshot, .observation):
+            break
+        default:
+            Issue.record("Unexpected tie-break order: \(sorted.map(\.id))")
+        }
+    }
+}

@@ -30,11 +30,14 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSRequiresIPhoneOS: true
+        UIAppFonts:
+          - Inter-Regular.ttf
+          - Inter-Medium.ttf
+          - Inter-SemiBold.ttf
+          - Inter-Bold.ttf
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
-          - UIInterfaceOrientationLandscapeLeft
-          - UIInterfaceOrientationLandscapeRight
         UISupportedInterfaceOrientations~ipad:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationPortraitUpsideDown
@@ -52,3 +55,31 @@ targets:
         DEVELOPMENT_ASSET_PATHS: "\"TacticLog/Preview Content\""
         ENABLE_PREVIEWS: YES
         IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+  TacticLogTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - TacticLogTests
+    dependencies:
+      - target: TacticLog
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: "YES"
+        PRODUCT_BUNDLE_IDENTIFIER: com.tacticlog.TacticLogTests
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/TacticLog.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/TacticLog"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+        IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+schemes:
+  TacticLog:
+    build:
+      targets:
+        TacticLog: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - TacticLogTests
+    archive:
+      config: Release
