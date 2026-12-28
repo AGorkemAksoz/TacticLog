@@ -1,0 +1,12 @@
+{
+  "name": "tacticlog-db-tests",
+  "private": true,
+  "type": "module",
+  "description": "In-process PostgreSQL test harness for TacticLog migrations and RLS policies (no Docker needed).",
+  "scripts": {
+    "test": "node run_rls_tests.mjs"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "^0.3.15"
+  }
+}
