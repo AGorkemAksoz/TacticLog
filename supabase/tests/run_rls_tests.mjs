@@ -140,10 +140,14 @@ for (const f of migrations) {
 
 console.log("\n--- rls_isolation.sql ---");
 let suiteError = null;
-try {
-  await runFile(db, "tests/database/rls_isolation.sql", join(root, "tests/database/rls_isolation.sql"));
-} catch (err) {
-  suiteError = err;
+const suites = ["rls_isolation.sql", "provider_infra.sql"];
+for (const suite of suites) {
+  try {
+    await runFile(db, `tests/database/${suite}`, join(root, "tests/database", suite));
+  } catch (err) {
+    suiteError = err;
+    break;
+  }
 }
 
 // Assertions were recorded in tests.log (see the suite header).

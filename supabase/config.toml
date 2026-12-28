@@ -21,3 +21,10 @@ enabled = false
 
 [auth]
 enable_anonymous_sign_ins = true
+
+[functions.football]
+enabled = true
+# The platform gateway verifies the JWT signature; the function itself
+# additionally enforces the role (authenticated, anonymous users included)
+# and the operation allow-list.
+verify_jwt = true

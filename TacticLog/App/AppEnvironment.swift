@@ -14,15 +14,29 @@ final class AppEnvironment {
     let sessionStore: SessionStore
 
     init(
-        matchProvider: any MatchProviding = MockMatchProvider(),
+        matchProvider: (any MatchProviding)? = nil,
         modelContainer: ModelContainer,
         journalRepository: any JournalRepository? = nil,
         sessionStore: SessionStore? = nil
     ) {
-        self.matchProvider = matchProvider
+        let sessions = sessionStore ?? SessionStore(config: SupabaseConfig.fromBundle)
+        self.sessionStore = sessions
+        if let matchProvider {
+            self.matchProvider = matchProvider
+        } else if let client = sessions.supabase {
+            // Credentials present: live provider through the football Edge
+            // Function; the session store guarantees an (anonymous) session.
+            let store = sessions
+            self.matchProvider = RemoteMatchProvider(
+                transport: SupabaseFootballProxyTransport(client: client),
+                ensureSession: { await store.ensureAnonymousSession() }
+            )
+        } else {
+            // No Supabase credentials in the build: fully offline on mocks.
+            self.matchProvider = MockMatchProvider()
+        }
         self.modelContainer = modelContainer
         self.journalRepository = journalRepository ?? LocalJournalRepository(container: modelContainer)
-        self.sessionStore = sessionStore ?? SessionStore(config: SupabaseConfig.fromBundle)
     }
 
     /// Persistent store with an in-memory fallback so previews and test

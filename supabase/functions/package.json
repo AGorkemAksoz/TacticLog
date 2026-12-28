@@ -1,0 +1,8 @@
+{
+  "name": "tacticlog-edge-functions",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test football/handler.test.ts"
+  }
+}

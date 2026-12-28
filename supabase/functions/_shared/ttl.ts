@@ -1,0 +1,89 @@
+// Cache expiry policy per operation and match status.
+//
+// Numbers follow the provider's own "Recommended Calls" guidance
+// (leagues ≈1/hour, live fixtures ≈1/minute, lineups ≈1/15 min) with extra
+// margin because the cache is shared across all users. Everything is
+// overridable through config.ttlOverrides / environment.
+
+import type { OperationName } from "./types.ts";
+import { FINISHED_STATUSES, LIVE_STATUSES } from "./operations.ts";
+
+export const DEFAULT_TTL_SECONDS: Record<OperationName, number> = {
+  leagues: 24 * 3600, // relatively static competition information
+  fixtures: 600, // fixture lists
+  fixtureDetail: 300, // base value; refined by match status below
+  lineups: 900, // updated every 15 minutes upstream
+  events: 15, // live-relevant; static once finished
+};
+
+const LIVE_OVERRIDES: Partial<Record<OperationName, number>> = {
+  fixtures: 30,
+  fixtureDetail: 15,
+  lineups: 900,
+  events: 15,
+};
+
+const FINISHED_OVERRIDES: Partial<Record<OperationName, number>> = {
+  fixtures: 3600,
+  fixtureDetail: 24 * 3600,
+  lineups: 24 * 3600,
+  events: 24 * 3600,
+};
+
+/** Classify a /fixtures (detail or list) provider payload by its status
+ *  short code. Returns undefined when no status can be determined. */
+export function classifyFixtureStatus(payload: unknown): "live" | "finished" | "scheduled" | undefined {
+  const first = firstFixture(payload);
+  const short = first?.fixture?.status?.short;
+  if (typeof short !== "string") return undefined;
+  if (LIVE_STATUSES.has(short.toUpperCase())) return "live";
+  if (FINISHED_STATUSES.has(short.toUpperCase())) return "finished";
+  return "scheduled";
+}
+
+function firstFixture(payload: unknown): { fixture?: { status?: { short?: string } } } | undefined {
+  if (Array.isArray(payload)) {
+    const entry = payload[0];
+    if (entry && typeof entry === "object" && "fixture" in entry) {
+      return entry as { fixture?: { status?: { short?: string } } };
+    }
+  }
+  return undefined;
+}
+
+/** Effective TTL for a response.
+ *  - `hint` is the validated client-side match status (may be absent).
+ *  - For fixture-bearing operations the response itself wins over the hint,
+ *    because the provider status is authoritative. */
+export function ttlSecondsFor(
+  operation: OperationName,
+  payload: unknown,
+  hint: string | undefined,
+  overrides: Partial<Record<OperationName, number>>,
+): number {
+  const base = overrides[operation] ?? DEFAULT_TTL_SECONDS[operation];
+  if (operation === "leagues" || operation === "fixtures") {
+    if (operation === "leagues") return base;
+    const status = classifyFixtureStatus(payload);
+    if (status === "live") return LIVE_OVERRIDES.fixtures ?? base;
+    if (status === "finished") return FINISHED_OVERRIDES.fixtures ?? base;
+    return base;
+  }
+
+  const status = classifyFixtureStatus(payload) ?? mapHint(hint);
+  if (status === "live") return LIVE_OVERRIDES[operation] ?? base;
+  if (status === "finished") return FINISHED_OVERRIDES[operation] ?? base;
+  // lineups/events for scheduled fixtures: keep the moderate base TTL;
+  // lineups appear 20–40 min before kick-off, events stay empty.
+  return base;
+}
+
+function mapHint(hint: string | undefined): "live" | "finished" | "scheduled" | undefined {
+  switch (hint) {
+    case "live": return "live";
+    case "halftime": return "live";
+    case "finished": return "finished";
+    case "scheduled": return "scheduled";
+    default: return undefined;
+  }
+}

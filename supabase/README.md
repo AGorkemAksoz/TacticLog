@@ -48,8 +48,9 @@ npm test
 ```
 
 The harness boots PGlite (real PostgreSQL compiled to WASM), applies the
-bootstrap + all migrations, and runs `rls_isolation.sql`, which impersonates
-two users through `request.jwt.claims` + `set role authenticated` and asserts:
+bootstrap + all migrations, and runs `rls_isolation.sql` followed by
+`provider_infra.sql`, which impersonates two users through
+`request.jwt.claims` + `set role authenticated` and asserts:
 
 - full own-row CRUD for an anonymous user;
 - cross-user isolation on select/update/delete and RLS `WITH CHECK` rejects;
@@ -71,7 +72,94 @@ part of `supabase/migrations` and must not be applied remotely.
 1. `supabase login` and `supabase link --project-ref <ref>`
 2. Enable **Anonymous sign-ins** in Auth → Providers.
 3. `supabase db push` (applies `migrations/` only).
+4. `supabase functions deploy football`
+5. `supabase secrets set API_FOOTBALL_KEY=<key>`
+   (`SUPABASE_JWT_SECRET` and `SUPABASE_SERVICE_ROLE_KEY` are managed
+   automatically by the platform.)
 
 `tests/database/*` are never pushed; `bootstrap_local_auth.sql` is for plain
-Postgres engines only. The Edge Function proxy (API-Football) is the next
-milestone step and does not touch the database.
+Postgres engines only.
+
+## Football Edge Function (`functions/football`)
+
+A JWT-verified **allow-list proxy** in front of API-Football v3. The app
+never sees the provider key, never builds provider URLs, and can only call
+five normalized operations:
+
+| Operation       | Upstream              | Required params |
+|-----------------|-----------------------|-----------------|
+| `leagues`       | `/leagues`            | — |
+| `fixtures`      | `/fixtures`           | ≥1 filter (league+season/date, team, ids, live…) |
+| `fixtureDetail` | `/fixtures`           | `id` (embeds events, lineups, statistics, players) |
+| `lineups`       | `/fixtures/lineups`   | `fixture` |
+| `events`        | `/fixtures/events`    | `fixture` |
+
+Anything else — operations, parameters, value formats — is rejected with a
+normalized error envelope **before** touching the provider:
+
+```json
+{ "error": { "code": "invalid_request", "message": "…", "retryable": false } }
+```
+
+Codes: `unauthorized` 401, `invalid_request` 400, `rate_limited` 429,
+`quota_exhausted` 503, `provider_error` 502, `provider_timeout` 504,
+`internal` 500. A `matchStatus` param is accepted as a cache-TTL hint only
+and is never forwarded upstream.
+
+Pipeline per request:
+
+1. **Session**: HS256 verification of the Supabase JWT against
+   `SUPABASE_JWT_SECRET`; role must be `authenticated` (anonymous users
+   included — GoTrue issues them the same role). `anon`/`service_role` and
+   expired tokens are rejected.
+2. **Validation**: strict allow-list (see above).
+3. **Shared cache**: keyed by the *normalized provider request*, so all
+   users share entries. Physical lifetime = TTL + stale grace; between
+   logical expiry and sweep, entries serve as `freshness: "stale"` whenever
+   the provider/quota would fail the request.
+4. **Quota guards (fail-closed)**: the last `x-ratelimit-*` header snapshot
+   is stored; fresh provider calls below the guard threshold return
+   `quota_exhausted` (retry after = UTC midnight). A provider 429 sets a
+   shared cooldown key so instances short-circuit instead of burning quota.
+5. **Per-user budget**: atomic fixed-window counter via the
+   `rate_limit_consume` RPC (Postgres, cross-instance; default 30 calls /
+   60 s, env `USER_RATE_LIMIT_CALLS`/`_WINDOW`). Cache hits cost nothing.
+6. **Provider call** with the key header; per-operation timeout.
+7. Cache the success + quota snapshot.
+
+Cache and rate-limit stores are **Postgres-backed** (`provider_cache` table
++ `rate_limit_consume` RPC, zero-policy RLS: service-role only, shared
+across instances and across cold starts). A 5-second in-memory read-through
+layer only reduces Postgres load within one instance. All cache access is
+fail-open: a broken store degrades to uncached calls, never failed requests.
+
+TTL defaults (config overrides via env `ttlOverrides` are per operation):
+`leagues` 24 h · `fixtures` 10 min (live 30 s / finished 24 h) ·
+`fixtureDetail` 5 min (live 15 s / finished 24 h) · `lineups` 15 min
+(finished 24 h) · `events` 15 s (finished 24 h). Fixture-bearing responses
+are classified by the provider's own status short code; the client may pass
+`matchStatus` as a hint where the payload has no status.
+
+### Testing the function locally
+
+The runtime-agnostic core (`functions/_shared/*.ts`) is exactly what the
+Deno entrypoint imports; tests run it under Node's TS test runner:
+
+```
+cd supabase/functions
+npm test        # node --test; 23 tests: auth, allow-list, cache, TTL,
+                # cooldown, quota guard, 429/error/timeout normalization
+```
+
+Deno itself is not required locally (and `supabase functions serve` needs
+Docker, neither of which is installed here). Deploy-time behavior against
+the real API-Football API (league coverage, seasons, live data) is
+**live-pending** until the hosted project and an `API_FOOTBALL_KEY` exist.
+
+### League ids (provider-verified via docs + fixtures coverage)
+
+Premier League `39`, Süper Lig `203`, UEFA Champions League `2`. These are
+centralized in `TacticLog/Domain/Models/CompetitionConfig.swift` on the app
+side; live `/leagues` verification with a real key is still pending and the
+function's `/leagues` operation exists to re-verify coverage flags at any
+time without exposing the key.
