@@ -9,9 +9,8 @@ import Foundation
 ///   `fixtureDetail` operation: the provider embeds events and lineups in
 ///   the detail response, so one shared-cache call answers all three —
 ///   fewer quota units than three dedicated operations.
-/// - `matches(competitionID:)` with no competition fans out to the enabled
-///   leagues from `CompetitionConfig`; each league request is cached
-///   independently server-side.
+/// - Fixture discovery is date-based (see `matches`): one `fixtures?date=`
+///   request per calendar day, cached server-side per normalized date.
 /// - An anonymous session is guaranteed before the first call (the Edge
 ///   Function rejects callers without a session).
 struct RemoteMatchProvider: MatchProviding {
@@ -30,41 +29,67 @@ struct RemoteMatchProvider: MatchProviding {
 
     // MARK: - MatchProviding
 
+    /// Fixtures discovery is date-based, not league+season based.
+    ///
+    /// Live-verified against our subscription: `fixtures?date=YYYY-MM-DD`
+    /// succeeds (returning every competition playing that day) while
+    /// `fixtures?date=…&league=N` is rejected because the free plan makes
+    /// `league` require a `season`, and the free plan only exposes archived
+    /// seasons (2022–2024), never the current one. So we query by date and
+    /// keep only the app's enabled competitions client-side, which works
+    /// wherever the provider allows the date at all.
+    ///
+    /// The provider answers one day per request; a `[from, to]` range
+    /// expands to one call per day (bounded by `maxDateWindowDays`). Days
+    /// the plan rejects (outside the current window) fail individually and
+    /// are skipped — only a wholly empty result rethrows, matching the
+    /// previous partial-success-beats-failure behaviour. Each call carries
+    /// only `{date}`, so the server cache key is normalized per day.
     func matches(competitionID: Int?, from: Date?, to: Date?) async throws -> [FootballMatch] {
         await ensureSession()
 
-        let ids: [Int]
-        if let competitionID {
-            ids = [competitionID]
-        } else {
-            ids = CompetitionConfig.enabled.map(\.providerLeagueID)
+        // Day arithmetic happens in UTC: the proxy queries the provider
+        // with `timezone=UTC`, so a `date` value selects a UTC calendar day.
+        // A caller's local day (Matches tab) may span two UTC days in
+        // non-UTC timezones, and both are queried, so no fixture in the
+        // requested local day can be missed.
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC") ?? .gmt
+        let startDate = calendar.startOfDay(for: from ?? Date())
+        // No upper date means "that same day" (the Matches tab is a
+        // single-day view); a supplied range is expanded day by day.
+        let rawEnd = calendar.startOfDay(for: to ?? (from ?? Date()))
+        let endDate = max(rawEnd, startDate)
+
+        var days: [Date] = []
+        var cursor = startDate
+        while cursor <= endDate && days.count < Self.maxDateWindowDays {
+            days.append(cursor)
+            guard let next = calendar.date(byAdding: .day, value: 1, to: cursor) else { break }
+            cursor = next
         }
 
-        var params: [String: String] = [:]
-        let formatter = Self.dayFormatter
-        let now = Date()
-        let fromDate = from ?? now
-        let toDate = to ?? Calendar(identifier: .gregorian)
-            .date(byAdding: .day, value: CompetitionConfig.defaultHorizonDays, to: now) ?? now
-        params["from"] = formatter.string(from: fromDate)
-        params["to"] = formatter.string(from: max(toDate, fromDate))
+        let allowedLeagues: Set<Int> =
+            competitionID.map { [$0] } ?? Set(CompetitionConfig.enabled.map(\.providerLeagueID))
 
         var seen = Set<Int>()
         var collected: [FootballMatch] = []
         var lastError: (any Error)?
-        for id in ids {
-            params["league"] = String(id)
-            params["season"] = String(CompetitionConfig.seasonYear(for: fromDate))
+        for day in days {
             do {
-                let data = try await transport.fetch(operation: "fixtures", params: params)
-                for fixture in APIFootballMapper.mapFixtures(data) where !seen.contains(fixture.id) {
+                let data = try await transport.fetch(
+                    operation: "fixtures",
+                    params: ["date": Self.dayFormatter.string(from: day)]
+                )
+                for fixture in APIFootballMapper.mapFixtures(data)
+                where allowedLeagues.contains(fixture.competition.id) && !seen.contains(fixture.id) {
                     seen.insert(fixture.id)
                     collected.append(fixture)
                 }
             } catch {
-                // Partial success beats total failure: one league failing
-                // (e.g. season not yet started upstream) must not blank the
-                // whole tab. Only rethrow when every league failed.
+                // Partial success beats total failure: one rejected day
+                // (e.g. outside the plan's rolling window) must not blank
+                // the whole tab. Only rethrow when every day failed.
                 lastError = error
             }
         }
@@ -108,6 +133,11 @@ struct RemoteMatchProvider: MatchProviding {
             .filter { $0.fixture?.id != nil }
             .first
     }
+
+    /// Upper bound on the days expanded from a `[from, to]` range, so a
+    /// stray wide range can never fan out into an unbounded burst of
+    /// provider calls.
+    static let maxDateWindowDays = 8
 
     static let dayFormatter: DateFormatter = {
         let formatter = DateFormatter()

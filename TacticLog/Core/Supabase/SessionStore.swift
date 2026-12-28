@@ -57,7 +57,12 @@ final class SessionStore {
     /// share one session. `nil` when built without credentials.
     let supabase: SupabaseClient?
 
-    init(config: SupabaseConfig?) {
+    /// - Parameter authStorageKey: Isolates persisted auth state between
+    ///   clients that share one project URL. supabase-swift keys its session
+    ///   storage by URL, so two concurrently signed-in identities in one
+    ///   process (live test suites) would overwrite each other's session
+    ///   without this. The app has a single store and passes `nil`.
+    init(config: SupabaseConfig?, authStorageKey: String? = nil) {
         self.config = config
         if let config {
             self.supabase = SupabaseClient(
@@ -65,6 +70,7 @@ final class SessionStore {
                 supabaseKey: config.publishableKey,
                 options: SupabaseClientOptions(
                     db: .init(),
+                    auth: .init(storageKey: authStorageKey),
                     global: .init(),
                     functions: .init(),
                     realtime: .init(),

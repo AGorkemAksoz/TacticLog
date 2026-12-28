@@ -5,8 +5,8 @@ import Supabase
 
 // MARK: - Test doubles
 
-/// Scripted transport: responses keyed by "operation" or "operation:league",
-/// every call recorded for assertions.
+/// Scripted transport: responses keyed by "operation", "operation:league"
+/// or "operation:date", every call recorded for assertions.
 private actor FakeTransport: FootballProxyTransport {
     var responses: [String: Result<Data, any Error>] = [:]
     var calls: [(operation: String, params: [String: String])] = []
@@ -20,9 +20,11 @@ private actor FakeTransport: FootballProxyTransport {
     }
 
     func fetch(operation: String, params: [String: String]) async throws -> Data {
-        let key = params["league"].map { "\(operation):\($0)" } ?? operation
+        let key = params["league"].map { "\(operation):\($0)" }
+            ?? params["date"].map { "\(operation):\($0)" }
+            ?? operation
         calls.append((operation, params))
-        guard let result = responses[key] ?? responses["*"] else {
+        guard let result = responses[key] ?? responses[operation] ?? responses["*"] else {
             throw MatchProviderError.unavailable
         }
         return try result.get()
@@ -238,51 +240,142 @@ extension String {
 // MARK: - Provider behaviour through a fake transport
 
 struct RemoteMatchProviderTests {
-    @Test("matches fans out to all configured leagues and merges, dedupes, sorts")
-    func fanOut() async throws {
+    /// Fixtures from every relevant shape for discovery tests: the three
+    /// enabled competitions, an unsupported league (must be dropped) and a
+    /// fixture with no competition metadata at all (also dropped).
+    private static let discoveryJSON = """
+    [
+      { "fixture": { "id": 301, "status": { "short": "NS" }, "date": "2026-12-28T19:00:00+00:00" },
+        "league": { "id": 135, "name": "Bundesliga", "country": "Germany" },
+        "teams": { "home": { "id": 1, "name": "Unsup Home" }, "away": { "id": 2, "name": "Unsup Away" } } },
+      { "fixture": { "id": 302, "status": { "short": "2H", "elapsed": 55 }, "date": "2026-12-28T17:00:00+00:00" },
+        "league": { "id": 39, "name": "Premier League", "country": "England" },
+        "teams": { "home": { "id": 3, "name": "PL Home" }, "away": { "id": 4, "name": "PL Away" } },
+        "goals": { "home": 1, "away": 0 } },
+      { "fixture": { "id": 303, "status": { "short": "FT" }, "date": "2026-12-28T15:00:00+00:00" },
+        "league": { "id": 203, "name": "Süper Lig", "country": "Türkiye" },
+        "teams": { "home": { "id": 5, "name": "SL Home" }, "away": { "id": 6, "name": "SL Away" } },
+        "goals": { "home": 2, "away": 2 } },
+      { "fixture": { "id": 304, "status": { "short": "FT" }, "date": "2026-12-28T14:00:00+00:00" },
+        "teams": { "home": { "id": 7, "name": "No League Home" }, "away": { "id": 8, "name": "No League Away" } },
+        "goals": { "home": 1, "away": 1 } },
+      { "fixture": { "id": 305, "status": { "short": "NS" }, "date": "2026-12-28T20:00:00+00:00" },
+        "league": { "id": 2, "name": "Champions League", "country": "Europe" },
+        "teams": { "home": { "id": 9, "name": "UCL Home" }, "away": { "id": 10, "name": "UCL Away" } } }
+    ]
+    """
+
+    private func utcDay(_ offsetDays: Int = 0) -> String {
+        let day = Calendar(identifier: .gregorian)
+            .date(byAdding: .day, value: offsetDays, to: .now) ?? .now
+        return RemoteMatchProvider.dayFormatter.string(from: day)
+    }
+
+    private func utcDate(_ text: String) -> Date? {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "UTC")
+        f.dateFormat = "yyyy-MM-dd HH:mm"
+        return f.date(from: text)
+    }
+
+    @Test("date queries carry only the normalized date param — no league, season or from/to")
+    func dateOnlyParams() async throws {
         let transport = FakeTransport()
-        await transport.respond(fixtureListJSON, for: "fixtures:39")
-        await transport.respond(fixtureListJSON, for: "fixtures:203") // same ids → deduped
-        await transport.respond(fixtureListJSON, for: "fixtures:2")
-
+        await transport.respond(Self.discoveryJSON, for: "fixtures")
         let provider = RemoteMatchProvider(transport: transport)
-        let matches = try await provider.matches(competitionID: nil, from: nil, to: nil)
 
-        #expect(matches.map(\.id) == [222, 111], "sorted by kickoff, duplicates across leagues dropped")
+        _ = try await provider.matches(
+            competitionID: 203,
+            from: utcDate("\(utcDay()) 00:00"),
+            to: utcDate("\(utcDay(1)) 23:00")
+        )
 
         let calls = await transport.calls
-        #expect(calls.count == 3)
-        #expect(Set(calls.map { $0.params["league"] ?? "" }) == ["39", "203", "2"])
+        #expect(calls.count == 2, "one date call per calendar day in the range")
+        #expect(calls.map { $0.params["date"] ?? "" } == [utcDay(0), utcDay(1)])
         for call in calls {
             #expect(call.operation == "fixtures")
-            #expect(call.params["from"] != nil && call.params["to"] != nil)
-            #expect(call.params["season"] != nil)
+            #expect(call.params.count == 1, "date-only query keeps the server cache key normalized per day")
+            #expect(call.params["league"] == nil && call.params["season"] == nil
+                    && call.params["from"] == nil && call.params["to"] == nil,
+                    "free plan rejects league without season and from/to ranges")
         }
     }
 
-    @Test("Single-league query passes league and season params")
-    func singleLeague() async throws {
+    @Test("no dates given queries just today")
+    func defaultsToToday() async throws {
         let transport = FakeTransport()
-        await transport.respond(fixtureListJSON, for: "fixtures:203")
+        await transport.respond(Self.discoveryJSON, for: "fixtures")
         let provider = RemoteMatchProvider(transport: transport)
-        _ = try await provider.matches(competitionID: 203, from: nil, to: nil)
+        let matches = try await provider.matches(competitionID: nil, from: nil, to: nil)
 
         let calls = await transport.calls
         #expect(calls.count == 1)
-        #expect(calls[0].params["league"] == "203")
-        #expect(calls[0].params["season"] == String(CompetitionConfig.seasonYear(for: Date())))
+        #expect(calls[0].params["date"] == utcDay())
+        #expect(!matches.isEmpty)
     }
 
-    @Test("One failing league does not blank the tab; all failing rethrows")
-    func partialFailure() async throws {
+    @Test("date results are filtered to the enabled competitions; explicit filter narrows further")
+    func competitionFiltering() async throws {
         let transport = FakeTransport()
-        await transport.respond(fixtureListJSON, for: "fixtures:39")
-        await transport.fail(with: MatchProviderError.unavailable, for: "fixtures:203")
-        await transport.fail(with: MatchProviderError.unavailable, for: "fixtures:2")
+        await transport.respond(Self.discoveryJSON, for: "fixtures")
+        let provider = RemoteMatchProvider(transport: transport)
 
+        let all = try await provider.matches(competitionID: nil, from: nil, to: nil)
+        #expect(Set(all.map(\.competition.id)) == [39, 203, 2],
+                "unsupported league 135 and the league-less fixture never surface")
+        #expect(all.map(\.providerFixtureId) == [303, 302, 305], "sorted by kickoff")
+
+        let plOnly = try await provider.matches(competitionID: 39, from: nil, to: nil)
+        #expect(plOnly.map(\.providerFixtureId) == [302])
+    }
+
+    @Test("missing competition metadata drops the fixture, never a fake row")
+    func missingCompetitionMetadata() async throws {
+        let transport = FakeTransport()
+        await transport.respond(Self.discoveryJSON, for: "fixtures")
         let provider = RemoteMatchProvider(transport: transport)
         let matches = try await provider.matches(competitionID: nil, from: nil, to: nil)
-        #expect(matches.count == 2, "partial success wins")
+        #expect(!matches.contains { $0.providerFixtureId == 304 },
+                "fixture without league.id cannot belong to a supported competition")
+    }
+
+    @Test("empty match day is a valid empty result, not an error")
+    func emptyMatchDay() async throws {
+        let transport = FakeTransport()
+        await transport.respond("[]", for: "fixtures")
+        let provider = RemoteMatchProvider(transport: transport)
+        let matches = try await provider.matches(competitionID: nil, from: nil, to: nil)
+        #expect(matches.isEmpty)
+    }
+
+    @Test("duplicate fixtures across day queries are deduped")
+    func dedupeAcrossDays() async throws {
+        let transport = FakeTransport()
+        await transport.respond(Self.discoveryJSON, for: "fixtures")
+        let provider = RemoteMatchProvider(transport: transport)
+        let matches = try await provider.matches(
+            competitionID: nil,
+            from: utcDate("\(utcDay()) 12:00"),
+            to: utcDate("\(utcDay(1)) 12:00")
+        )
+        #expect(matches.map(\.providerFixtureId) == [303, 302, 305], "second identical day adds nothing")
+    }
+
+    @Test("one failing day does not blank the tab; all failing days rethrow")
+    func partialFailure() async throws {
+        let transport = FakeTransport()
+        await transport.respond(Self.discoveryJSON, for: "fixtures:\(utcDay(1))")
+        await transport.fail(with: MatchProviderError.unavailable, for: "fixtures:\(utcDay(0))")
+        let provider = RemoteMatchProvider(transport: transport)
+
+        let matches = try await provider.matches(
+            competitionID: nil,
+            from: utcDate("\(utcDay()) 12:00"),
+            to: utcDate("\(utcDay(1)) 12:00")
+        )
+        #expect(matches.count == 3, "partial success wins")
 
         let failing = FakeTransport()
         await failing.fail(with: MatchProviderError.rateLimited)
@@ -290,6 +383,35 @@ struct RemoteMatchProviderTests {
             _ = try await RemoteMatchProvider(transport: failing)
                 .matches(competitionID: nil, from: nil, to: nil)
         }
+    }
+
+    @Test("provider quota exhaustion surfaces as a typed error, not a crash")
+    func quotaError() async throws {
+        let transport = FakeTransport()
+        await transport.fail(with: MatchProviderError.unavailable) // quota_exhausted maps here
+        let provider = RemoteMatchProvider(transport: transport)
+        do {
+            _ = try await provider.matches(competitionID: nil, from: nil, to: nil)
+            Issue.record("expected a typed provider error")
+        } catch let error as MatchProviderError {
+            if case .unavailable = error { } else {
+                Issue.record("expected .unavailable, got \(error)")
+            }
+        }
+    }
+
+    @Test("wide date ranges are clamped so discovery cannot burst the quota")
+    func rangeClamped() async throws {
+        let transport = FakeTransport()
+        await transport.respond("[]", for: "fixtures")
+        let provider = RemoteMatchProvider(transport: transport)
+        _ = try? await provider.matches(
+            competitionID: nil,
+            from: utcDate("\(utcDay()) 00:00"),
+            to: utcDate("\(utcDay(30)) 00:00")
+        )
+        let calls = await transport.calls
+        #expect(calls.count == RemoteMatchProvider.maxDateWindowDays)
     }
 
     @Test("Fixture detail answers match, lineups and events with side context")
@@ -356,7 +478,7 @@ struct RemoteMatchProviderTests {
         }
         let gate = Gate()
         let transport = FakeTransport()
-        await transport.respond(fixtureListJSON, for: "fixtures:39")
+        await transport.respond(fixtureListJSON, for: "fixtures")
         let provider = RemoteMatchProvider(transport: transport) { await gate.bump() }
         _ = try await provider.matches(competitionID: 39, from: nil, to: nil)
         #expect(await gate.hits == 1)

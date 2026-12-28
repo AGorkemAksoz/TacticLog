@@ -39,6 +39,7 @@ enum LiveEnv {
     final class Identities {
         static let shared = Identities()
         private var created: [SessionStore] = []
+        private var nextStorageKey = 0
 
         func session(numbered index: Int) async -> SessionStore? {
             while created.count <= index {
@@ -49,11 +50,18 @@ enum LiveEnv {
         }
 
         private func signUp() async -> SessionStore? {
+            // Distinct auth storage keys keep concurrent identities from
+            // overwriting each other's session: supabase-swift shares auth
+            // state between clients built with the same key (see
+            // SessionStore.init authStorageKey).
+            let storageKey = "tacticlog-live-\(nextStorageKey)"
+            nextStorageKey += 1
             for wait in [0, 15, 45] {
                 if wait > 0 {
                     try? await Task.sleep(nanoseconds: UInt64(wait) * 1_000_000_000)
                 }
-                let store = SessionStore(config: LiveEnv.config)
+                let store = SessionStore(
+                    config: LiveEnv.config, authStorageKey: storageKey)
                 await store.ensureAnonymousSession()
                 if store.syncUserID != nil { return store }
             }
@@ -162,8 +170,8 @@ struct LiveProviderTests {
                 "goal/card events must map through")
     }
 
-    @Test("league-filtered list degrades gracefully on the free plan")
-    func leagueFilterGracefulDegradation() async throws {
+    @Test("league-filtered list works via date discovery on the free plan")
+    func leagueFilterThroughDateDiscovery() async throws {
         guard let store = await liveSession() else { return }
         let transport = SupabaseFootballProxyTransport(
             client: try #require(store.supabase))
@@ -171,18 +179,51 @@ struct LiveProviderTests {
             transport: transport,
             ensureSession: { await store.ensureAnonymousSession() }
         )
-        // Current season + league filter is beyond the free plan; the
-        // provider layer only rethrows when every enabled league failed,
-        // and then as a typed MatchProviderError the UI renders as an
-        // "unavailable" banner — never a crash.
+        // date-based discovery + client-side competition filter: the free
+        // plan answers the date query, so a league filter must not require
+        // the restricted league+season endpoint any more. Any surviving
+        // plan limit surfaces as a typed MatchProviderError, never a crash.
         do {
             let matches = try await provider.matches(
                 competitionID: 203, from: nil, to: nil)
-            #expect(true, "data returned (paid-plan behaviour): \(matches.count)")
+            #expect(matches.allSatisfy { $0.competition.id == 203 },
+                    "client-side filter keeps only the requested competition")
         } catch let error as MatchProviderError {
             switch error {
-            case .unavailable: break // expected free-plan outcome
-            case .rateLimited: Issue.record("unexpected rate limit: \(error)")
+            case .rateLimited:
+                Issue.record(
+                    "skipped: provider rate limited (\(error))",
+                    severity: .warning
+                )
+            case .unavailable:
+                break // tolerated: provider outage/plan rejection surfaces typed
+            }
+        }
+    }
+    @Test("provider.matches date discovery answers real fixtures on the free plan")
+    func dateBasedMatches() async throws {
+        guard let store = await liveSession() else { return }
+        let transport = SupabaseFootballProxyTransport(
+            client: try #require(store.supabase))
+        let provider = RemoteMatchProvider(
+            transport: transport,
+            ensureSession: { await store.ensureAnonymousSession() }
+        )
+        do {
+            let matches = try await provider.matches(competitionID: nil, from: nil, to: nil)
+            let enabled = Set(CompetitionConfig.enabled.map(\.providerLeagueID))
+            #expect(matches.allSatisfy { enabled.contains($0.competition.id) },
+                    "only the app's competitions surface from the mixed-league day")
+            if matches.isEmpty {
+                Issue.record("no enabled-competition fixtures today (legitimately empty day)",
+                             severity: .warning)
+            }
+        } catch let error as MatchProviderError {
+            switch error {
+            case .rateLimited:
+                Issue.record("skipped: provider rate limited", severity: .warning)
+            case .unavailable:
+                break // typed degradation, rendered by the UI banner
             }
         }
     }
@@ -212,10 +253,6 @@ struct LiveSyncSmokeTests {
         let container: ModelContainer
         let repo: SyncingJournalRepository
     }
-
-    /// A signed-in anonymous identity, mirroring app launch order (the
-    /// session exists before any local write, so records are created under
-    /// the cloud identity from the first mutation).
 
     /// Fresh device: in-memory store bound to an authenticated session.
     private func makeStack(session: SessionStore) throws -> Stack {

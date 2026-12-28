@@ -22,7 +22,11 @@ final class MatchesViewModel {
     }
     var competitionFilter: Int?
     var searchText = ""
-    var selectedDate = Date.now
+    var selectedDate = Date.now {
+        didSet {
+            if oldValue != selectedDate { Task { await load() } }
+        }
+    }
 
     private let provider: any MatchProviding
     private let journalRepository: any JournalRepository
@@ -65,7 +69,13 @@ final class MatchesViewModel {
         errorMessage = nil
         defer { isLoading = false }
         do {
-            async let fetchedMatches = provider.matches(competitionID: nil, from: nil, to: nil)
+            // Day-scoped, provider-side date query (see RemoteMatchProvider
+            // for why date-based discovery is the free-plan-compatible path).
+            let calendar = Calendar.current
+            let dayStart = calendar.startOfDay(for: selectedDate)
+            let dayEnd = calendar.date(bySettingHour: 23, minute: 59, second: 59, of: dayStart) ?? dayStart
+            async let fetchedMatches = provider.matches(
+                competitionID: nil, from: dayStart, to: dayEnd)
             async let entries = journalRepository.allEntries()
             matches = try await fetchedMatches
             journalsByFixture = Dictionary(

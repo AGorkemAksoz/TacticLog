@@ -114,6 +114,17 @@ Codes: `unauthorized` 401, `invalid_request` 400, `rate_limited` 429,
 `internal` 500. A `matchStatus` param is accepted as a cache-TTL hint only
 and is never forwarded upstream.
 
+**Free-plan discovery constraints (live-verified 2026-12-28).** The proxy
+forwards params unchanged, so these upstream limits shape what the app may
+request: `fixtures?date=` works but only for a rolling window of **today
+±1 day** on the current plan (outside it the provider answers
+`try from <d1> to <d2>`); `league` is rejected without `season` ("Season
+field is required") and `league+season` only reaches archived seasons
+2022–2024, not the current one; `live=<league-list>` works. The app
+therefore discovers fixtures with **one date-only call per UTC day** and
+filters to its competitions client-side (`RemoteMatchProvider`) — it must
+never promise unrestricted history on this plan.
+
 Pipeline per request:
 
 1. **Session**: verification of the caller's Supabase session JWT, honoring

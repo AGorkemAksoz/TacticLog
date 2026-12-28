@@ -28,7 +28,9 @@ enum CompetitionConfig {
     }
 
     /// European-season convention: a season is identified by its starting
-    /// year (July 2026 → season 2026 covers 2026/27).
+    /// year (July 2026 → season 2026 covers 2026/27). Used for the
+    /// archived-season path (`league` + `season`, free plan: 2022–2024);
+    /// current-season fixture discovery is date-based instead.
     static func seasonYear(for date: Date, calendar: Calendar = Calendar(identifier: .gregorian)) -> Int {
         let components = calendar.dateComponents([.year, .month], from: date)
         guard let year = components.year, let month = components.month else {
