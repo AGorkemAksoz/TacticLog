@@ -1,0 +1,10 @@
+// Template for Config/Local.xcconfig (the real file is git-ignored).
+//
+// SUPABASE_URL               project URL, e.g. https://abcdefghijklm.supabase.co
+// SUPABASE_PUBLISHABLE_KEY   publishable (sb_publishable_…) key; safe for clients
+//
+// When both values are empty the app runs fully offline with mock provider
+// data and local-only storage, so builds and tests never require credentials.
+
+SUPABASE_URL =
+SUPABASE_PUBLISHABLE_KEY =

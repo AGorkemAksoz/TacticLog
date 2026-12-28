@@ -11,14 +11,18 @@ final class AppEnvironment {
     let matchProvider: any MatchProviding
     let journalRepository: any JournalRepository
     let modelContainer: ModelContainer
+    let sessionStore: SessionStore
 
     init(
         matchProvider: any MatchProviding = MockMatchProvider(),
-        modelContainer: ModelContainer
+        modelContainer: ModelContainer,
+        journalRepository: any JournalRepository? = nil,
+        sessionStore: SessionStore? = nil
     ) {
         self.matchProvider = matchProvider
         self.modelContainer = modelContainer
-        self.journalRepository = LocalJournalRepository(container: modelContainer)
+        self.journalRepository = journalRepository ?? LocalJournalRepository(container: modelContainer)
+        self.sessionStore = sessionStore ?? SessionStore(config: SupabaseConfig.fromBundle)
     }
 
     /// Persistent store with an in-memory fallback so previews and test

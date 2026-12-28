@@ -33,6 +33,12 @@ struct AppRootView: View {
                 .tag(Tab.profile)
         }
         .tint(TLColor.primary)
+        .task {
+            // Cloud-first: restore (or create) the Supabase session at launch.
+            // With no credentials configured this is a no-op; with network
+            // problems the app stays usable offline and sync retries later.
+            await environment.sessionStore.restore()
+        }
     }
 }
 

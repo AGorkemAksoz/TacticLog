@@ -8,9 +8,29 @@ struct ProfileRootView: View {
     @State private var favoriteCompetitions = ["Premier League", "Champions League"]
     @State private var favoriteTeams = ["Arsenal", "Galatasaray"]
 
+    private var sessionPhase: SessionStore.Phase { environment.sessionStore.phase }
+
+    private var accountRowValue: String {
+        switch sessionPhase {
+        case .email: "Saved"
+        case .anonymous: "Guest"
+        case .missingConfig: "Offline"
+        case .signedOut, .unavailable: "Not connected"
+        }
+    }
+
+    private var accountSubtitle: String {
+        switch sessionPhase {
+        case .email: "Signed in · journal synced"
+        case .anonymous: "Signed in as guest · journal syncing to cloud"
+        case .missingConfig: "Analyses are stored on this device"
+        case .signedOut: "Connecting…"
+        case .unavailable: "Offline · analyses stored on this device"
+        }
+    }
+
     var body: some View {
-        NavigationStack {
-            ScrollView {
+        NavigationStack {            ScrollView {
                 VStack(alignment: .leading, spacing: TLSpacing.md) {
                     accountCard
                     footballPreferences
@@ -40,10 +60,10 @@ struct ProfileRootView: View {
                 .overlay(Circle().strokeBorder(TLColor.divider, lineWidth: TLShape.borderWidth))
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Guest")
+                    Text(sessionPhase == .email ? "Account" : "Guest")
                         .font(TLFont.headline)
                         .foregroundStyle(TLColor.textPrimary)
-                    Text("Analyses are stored on this device")
+                    Text(accountSubtitle)
                         .font(TLFont.caption)
                         .foregroundStyle(TLColor.textSecondary)
                 }
@@ -139,18 +159,16 @@ struct ProfileRootView: View {
             TLGroupLabel(text: "Account")
             TLCard(padding: 0) {
                 NavigationLink {
-                    TLEmptyState(
-                        systemImage: "person.badge.key",
-                        title: "Sign in coming soon",
-                        message: "Account sign-in with cloud sync arrives with the Supabase milestone. Your analyses stay on this device until then."
-                    )
-                    .navigationTitle("Sign In")
+                    AccountUpgradeView()
                 } label: {
                     HStack {
-                        Text("Sign In to Sync")
+                        Text("Save Your Account")
                             .font(TLFont.bodyMedium)
                             .foregroundStyle(TLColor.textPrimary)
                         Spacer()
+                        Text(accountRowValue)
+                            .font(TLFont.captionMedium)
+                            .foregroundStyle(sessionPhase == .email ? TLColor.primary : TLColor.textSecondary)
                         Image(systemName: "chevron.right")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(TLColor.textSecondary)
@@ -158,6 +176,7 @@ struct ProfileRootView: View {
                     .padding(.horizontal, TLSpacing.md)
                     .padding(.vertical, TLSpacing.sm)
                 }
+                .disabled(sessionPhase == .email)
                 Divider().overlay(TLColor.divider).padding(.leading, TLSpacing.md)
                 HStack {
                     Text("Data Management")

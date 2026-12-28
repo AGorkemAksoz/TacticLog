@@ -12,3 +12,9 @@ build/
 timeline.xctimeline
 playground.xcworkspace
 .swiftpm/
+
+# Local credentials (never commit the real values)
+Config/Local.xcconfig
+
+# Supabase CLI local state
+.supabase/

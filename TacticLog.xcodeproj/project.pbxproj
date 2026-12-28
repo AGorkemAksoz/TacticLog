@@ -15,8 +15,10 @@
 		16586AA355F896BD5E07F191 /* JournalViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49CC6D0D9A1727C1EC5ADC94 /* JournalViewModel.swift */; };
 		25A1E4BABF148AAB95EEEDA8 /* TacticLogApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7ABE908B325C90FB5ED73EA /* TacticLogApp.swift */; };
 		2814DF35F0FE65DF5BCDB872 /* JournalRepository.swift in Sources */ = {isa = PBXBuildFile; fileRef = 956BA309EC43B03A06D507A2 /* JournalRepository.swift */; };
+		2E319A64352E57E5229D4AA2 /* Supabase in Frameworks */ = {isa = PBXBuildFile; productRef = 54DC4BEAB78E7284B75D1A47 /* Supabase */; };
 		476938732A20625ACBA7D0A8 /* MatchStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = 108063F9884A630BC031CCA1 /* MatchStatus.swift */; };
 		48136F82C6C9E4FB222DDF32 /* MatchRoomView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 344B96CCF15F9921842E40A1 /* MatchRoomView.swift */; };
+		482BB6FF8703604E1F3AAF1A /* AccountUpgradeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 818B1B5E4DB707D3108F9653 /* AccountUpgradeView.swift */; };
 		4B2AAB2780E5228392C8F99C /* TLColor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89687EF59EDF3B99A911D965 /* TLColor.swift */; };
 		4B82D8393096B9F70061DAF9 /* TLEmptyState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32002D0B258ED6D28686D7CE /* TLEmptyState.swift */; };
 		4D09F8FE0DBD5B8DD480092A /* AppRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5181DE76191B3D255E5F0B9 /* AppRootView.swift */; };
@@ -26,18 +28,21 @@
 		5F1627048A1BB4BA37E06659 /* FootballMatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4CD5587285894FD28F046B0 /* FootballMatch.swift */; };
 		662D7C852A53050FD2B33F05 /* MatchNote.swift in Sources */ = {isa = PBXBuildFile; fileRef = 443F3A46A0C137CB58AB98E0 /* MatchNote.swift */; };
 		66758F601936045C1F599B14 /* Formation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D629A72D9E3636A6E34AC3E /* Formation.swift */; };
+		6684E206CADB71B22A1894AB /* Supabase in Frameworks */ = {isa = PBXBuildFile; productRef = 776AECAFA9EBBC55F923F117 /* Supabase */; };
 		6C015D7E2232871D6B87DEDD /* MatchPreviewViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B2EF4489DA5253C66A2FAD2 /* MatchPreviewViewModel.swift */; };
 		7159932838282C16B1D32745 /* ProfileRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3D60FEFD2AA53955D8CD082 /* ProfileRootView.swift */; };
 		735EC1E7F34694A39EC48616 /* TLSegmented.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D0C78B8B226635113C73564 /* TLSegmented.swift */; };
 		7717BE24F91483CEC9CF2151 /* MatchJournal.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF8D1A9B5DDFB264147718A2 /* MatchJournal.swift */; };
 		8A31F031542D74DE70BE5F1A /* LocalRecords.swift in Sources */ = {isa = PBXBuildFile; fileRef = 16E38FB484A20D99897D6233 /* LocalRecords.swift */; };
 		9016D939D777CADC4B050514 /* MatchesRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66277DAC4E643C7E3E320787 /* MatchesRootView.swift */; };
+		93C097B12A2F00BE23FF2113 /* SupabaseConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = BAF37F8E3604546CE5EB4DE6 /* SupabaseConfig.swift */; };
 		956C55FAC65C83528925F21B /* Inter-LICENSE.txt in Resources */ = {isa = PBXBuildFile; fileRef = BD0EA6A731659A11F8763B74 /* Inter-LICENSE.txt */; };
 		A5E5D795AC99DE996B1401E1 /* Inter-Bold.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 92C03E774B1D8AC7C216CF6C /* Inter-Bold.ttf */; };
 		A860690F571216F9DF03D972 /* TLFont.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1976C1201E82C3EE62DF9C8 /* TLFont.swift */; };
 		A8CB61D5E27DE466BAD50621 /* Font+Inter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34ED78827EB9FACE67A03121 /* Font+Inter.swift */; };
 		AA1F0DE8E56DD7E145096CDB /* TLCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5572DA2C781E61E0B03E1222 /* TLCard.swift */; };
 		ACAECE9D587B9EFB7FCCAE81 /* MatchPreviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F653118805DDC013E3D94016 /* MatchPreviewView.swift */; };
+		AEC68D548205BD945D9C6A16 /* AuthCoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0376156EBA24040D6EFE69B5 /* AuthCoreTests.swift */; };
 		AF50120FABEEAEBBC66D06D6 /* LocalJournalRepository.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A83F52FE1BE86379579D816 /* LocalJournalRepository.swift */; };
 		B124C5AF9F4F9378B39AFD32 /* Competition.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9A413C5FDB387ACA431BFF1 /* Competition.swift */; };
 		B32A33F631B3C2B424943EFD /* TLMetrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = E44336CF5602FC8275BB2188 /* TLMetrics.swift */; };
@@ -54,6 +59,7 @@
 		EBDEF57C9B9FF903DF3019CA /* TacticalSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11ABF0615535CA4A38B7B58F /* TacticalSnapshot.swift */; };
 		F672E7E9E54FF978D55472AA /* TLBadges.swift in Sources */ = {isa = PBXBuildFile; fileRef = CDBBFEFF6FA39A951EB6C415 /* TLBadges.swift */; };
 		F876D1C57C9C1C286C8287BF /* Team.swift in Sources */ = {isa = PBXBuildFile; fileRef = E445A5B4E9994F1F08C3DA1B /* Team.swift */; };
+		FE5D1A7517D4D1C8180F8800 /* SessionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D3AD7909AAAAA29821262AF /* SessionStore.swift */; };
 		FFF7CBF2AAF9E2611FA55C89 /* JournalRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E68B739F7A7F7F7C40CCCF39 /* JournalRootView.swift */; };
 /* End PBXBuildFile section */
 
@@ -68,6 +74,8 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		03455FE256AB517260A1E7A7 /* Local.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Local.xcconfig; sourceTree = "<group>"; };
+		0376156EBA24040D6EFE69B5 /* AuthCoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthCoreTests.swift; sourceTree = "<group>"; };
 		0877AF347A2BBDF0F0538148 /* MatchCardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MatchCardView.swift; sourceTree = "<group>"; };
 		0D419A3B6C1778AFBCC491E4 /* Inter-SemiBold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Inter-SemiBold.ttf"; sourceTree = "<group>"; };
 		108063F9884A630BC031CCA1 /* MatchStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MatchStatus.swift; sourceTree = "<group>"; };
@@ -87,6 +95,7 @@
 		49CC6D0D9A1727C1EC5ADC94 /* JournalViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JournalViewModel.swift; sourceTree = "<group>"; };
 		4B2EF4489DA5253C66A2FAD2 /* MatchPreviewViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MatchPreviewViewModel.swift; sourceTree = "<group>"; };
 		4D133966922B2DB3A6BABB04 /* MatchesViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MatchesViewModel.swift; sourceTree = "<group>"; };
+		4D3AD7909AAAAA29821262AF /* SessionStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionStore.swift; sourceTree = "<group>"; };
 		4FC2016BD009C3FACE5EC738 /* TacticLog.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = TacticLog.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		5572DA2C781E61E0B03E1222 /* TLCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TLCard.swift; sourceTree = "<group>"; };
 		572D16773670BDC82784A867 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -95,6 +104,7 @@
 		64135348CD8C58C9296F638E /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		66277DAC4E643C7E3E320787 /* MatchesRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MatchesRootView.swift; sourceTree = "<group>"; };
 		7F72861B7E714B53AC3CDAA4 /* TimelineItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimelineItem.swift; sourceTree = "<group>"; };
+		818B1B5E4DB707D3108F9653 /* AccountUpgradeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountUpgradeView.swift; sourceTree = "<group>"; };
 		84BEA6DAD014CA57A14FCA2E /* AppEnvironment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppEnvironment.swift; sourceTree = "<group>"; };
 		89687EF59EDF3B99A911D965 /* TLColor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TLColor.swift; sourceTree = "<group>"; };
 		8D2594CCCA87C61EBECEC51C /* SnapshotAndTimelineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnapshotAndTimelineTests.swift; sourceTree = "<group>"; };
@@ -103,6 +113,7 @@
 		A7ABE908B325C90FB5ED73EA /* TacticLogApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TacticLogApp.swift; sourceTree = "<group>"; };
 		B3174CCE807EA45120F7261C /* LocalJournalRepositoryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalJournalRepositoryTests.swift; sourceTree = "<group>"; };
 		B3D60FEFD2AA53955D8CD082 /* ProfileRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileRootView.swift; sourceTree = "<group>"; };
+		BAF37F8E3604546CE5EB4DE6 /* SupabaseConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupabaseConfig.swift; sourceTree = "<group>"; };
 		BD0EA6A731659A11F8763B74 /* Inter-LICENSE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "Inter-LICENSE.txt"; sourceTree = "<group>"; };
 		BD1339B7E447811525E56FE8 /* TLSectionHeader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TLSectionHeader.swift; sourceTree = "<group>"; };
 		BF8D1A9B5DDFB264147718A2 /* MatchJournal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MatchJournal.swift; sourceTree = "<group>"; };
@@ -120,6 +131,25 @@
 		F653118805DDC013E3D94016 /* MatchPreviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MatchPreviewView.swift; sourceTree = "<group>"; };
 		F8C860654C908BEA720C987B /* Inter-Medium.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Inter-Medium.ttf"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		36C13D73A31F4D9447313851 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				6684E206CADB71B22A1894AB /* Supabase in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CF5C50C8E337E8991F236DF2 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				2E319A64352E57E5229D4AA2 /* Supabase in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
 		0CCEBA1BE8801D35E445E1EB /* Theme */ = {
@@ -148,11 +178,20 @@
 		1F5EE88013908E66D68A665E /* TacticLogTests */ = {
 			isa = PBXGroup;
 			children = (
+				0376156EBA24040D6EFE69B5 /* AuthCoreTests.swift */,
 				30B45D38341731648AFACF6D /* DomainModelTests.swift */,
 				B3174CCE807EA45120F7261C /* LocalJournalRepositoryTests.swift */,
 				8D2594CCCA87C61EBECEC51C /* SnapshotAndTimelineTests.swift */,
 			);
 			path = TacticLogTests;
+			sourceTree = "<group>";
+		};
+		20986A26F822E8B5F50F676F /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				03455FE256AB517260A1E7A7 /* Local.xcconfig */,
+			);
+			path = Config;
 			sourceTree = "<group>";
 		};
 		238D44CB8F679476C1512F62 /* Products */ = {
@@ -182,6 +221,7 @@
 				572D16773670BDC82784A867 /* Assets.xcassets */,
 				64135348CD8C58C9296F638E /* Info.plist */,
 				3EA6D9294481160F71317420 /* App */,
+				8FE2D0A7CB72BDE4F6F454C4 /* Core */,
 				4C66B3BE0419CBAE34E49F1F /* Data */,
 				6BA0C74BD37FB515DE690659 /* DesignSystem */,
 				6231508928DA789CAF05CFBD /* Domain */,
@@ -280,10 +320,19 @@
 		8BED11E76598CD672FAAA547 = {
 			isa = PBXGroup;
 			children = (
+				20986A26F822E8B5F50F676F /* Config */,
 				278934E2D03D14BCDE2083E1 /* TacticLog */,
 				1F5EE88013908E66D68A665E /* TacticLogTests */,
 				238D44CB8F679476C1512F62 /* Products */,
 			);
+			sourceTree = "<group>";
+		};
+		8FE2D0A7CB72BDE4F6F454C4 /* Core */ = {
+			isa = PBXGroup;
+			children = (
+				D01C556F6B0E005C9E3D869D /* Supabase */,
+			);
+			path = Core;
 			sourceTree = "<group>";
 		};
 		9333BAE5BEFFA1ABD16F6B12 /* Matches */ = {
@@ -299,6 +348,7 @@
 		A17338267D381B8930BCB310 /* Profile */ = {
 			isa = PBXGroup;
 			children = (
+				818B1B5E4DB707D3108F9653 /* AccountUpgradeView.swift */,
 				B3D60FEFD2AA53955D8CD082 /* ProfileRootView.swift */,
 			);
 			path = Profile;
@@ -339,6 +389,15 @@
 			path = Repositories;
 			sourceTree = "<group>";
 		};
+		D01C556F6B0E005C9E3D869D /* Supabase */ = {
+			isa = PBXGroup;
+			children = (
+				4D3AD7909AAAAA29821262AF /* SessionStore.swift */,
+				BAF37F8E3604546CE5EB4DE6 /* SupabaseConfig.swift */,
+			);
+			path = Supabase;
+			sourceTree = "<group>";
+		};
 		EB022A1F87C5EB475CFD1AFF /* MatchRoom */ = {
 			isa = PBXGroup;
 			children = (
@@ -355,6 +414,7 @@
 			buildConfigurationList = 45F8C4559A26CC950C022FC1 /* Build configuration list for PBXNativeTarget "TacticLogTests" */;
 			buildPhases = (
 				FC5353D4896402F4DE96A91B /* Sources */,
+				36C13D73A31F4D9447313851 /* Frameworks */,
 			);
 			buildRules = (
 			);
@@ -363,6 +423,7 @@
 			);
 			name = TacticLogTests;
 			packageProductDependencies = (
+				776AECAFA9EBBC55F923F117 /* Supabase */,
 			);
 			productName = TacticLogTests;
 			productReference = C15A0AB6BA970F3BC4DE3E54 /* TacticLogTests.xctest */;
@@ -374,6 +435,7 @@
 			buildPhases = (
 				6C9755BA4BD55C28287A7634 /* Sources */,
 				831295C08A9CDF1CB0B81ED2 /* Resources */,
+				CF5C50C8E337E8991F236DF2 /* Frameworks */,
 			);
 			buildRules = (
 			);
@@ -381,6 +443,7 @@
 			);
 			name = TacticLog;
 			packageProductDependencies = (
+				54DC4BEAB78E7284B75D1A47 /* Supabase */,
 			);
 			productName = TacticLog;
 			productReference = 4FC2016BD009C3FACE5EC738 /* TacticLog.app */;
@@ -410,6 +473,9 @@
 			);
 			mainGroup = 8BED11E76598CD672FAAA547;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				1F2A6454F8C38C54458DD37D /* XCRemoteSwiftPackageReference "supabase-swift" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 238D44CB8F679476C1512F62 /* Products */;
 			projectDirPath = "";
@@ -443,6 +509,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				482BB6FF8703604E1F3AAF1A /* AccountUpgradeView.swift in Sources */,
 				B59277A194D254E3656CA487 /* AppEnvironment.swift in Sources */,
 				4D09F8FE0DBD5B8DD480092A /* AppRootView.swift in Sources */,
 				B124C5AF9F4F9378B39AFD32 /* Competition.swift in Sources */,
@@ -466,6 +533,8 @@
 				03BEEC6359C487C7F04684EE /* MatchesViewModel.swift in Sources */,
 				0AE585BFD92C25D541988862 /* MockMatchProvider.swift in Sources */,
 				7159932838282C16B1D32745 /* ProfileRootView.swift in Sources */,
+				FE5D1A7517D4D1C8180F8800 /* SessionStore.swift in Sources */,
+				93C097B12A2F00BE23FF2113 /* SupabaseConfig.swift in Sources */,
 				F672E7E9E54FF978D55472AA /* TLBadges.swift in Sources */,
 				0A11FB7540CD5FE560A9F1BF /* TLButton.swift in Sources */,
 				AA1F0DE8E56DD7E145096CDB /* TLCard.swift in Sources */,
@@ -488,6 +557,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				AEC68D548205BD945D9C6A16 /* AuthCoreTests.swift in Sources */,
 				DF245A6D524C2CC4C9F99F00 /* DomainModelTests.swift in Sources */,
 				B5AD3C41E3A1C54D8B4B4383 /* LocalJournalRepositoryTests.swift in Sources */,
 				061BD63AFFFA9AADABAFDD1E /* SnapshotAndTimelineTests.swift in Sources */,
@@ -553,6 +623,7 @@
 		};
 		5F62A679C1A9CE60D479F942 /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 03455FE256AB517260A1E7A7 /* Local.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ANALYZER_NONNULL = YES;
@@ -654,6 +725,7 @@
 		};
 		B8B89D75C4CE87D0DFB806FD /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 03455FE256AB517260A1E7A7 /* Local.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ANALYZER_NONNULL = YES;
@@ -741,6 +813,30 @@
 			defaultConfigurationName = Debug;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		1F2A6454F8C38C54458DD37D /* XCRemoteSwiftPackageReference "supabase-swift" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/supabase/supabase-swift";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 2.28.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		54DC4BEAB78E7284B75D1A47 /* Supabase */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 1F2A6454F8C38C54458DD37D /* XCRemoteSwiftPackageReference "supabase-swift" */;
+			productName = Supabase;
+		};
+		776AECAFA9EBBC55F923F117 /* Supabase */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 1F2A6454F8C38C54458DD37D /* XCRemoteSwiftPackageReference "supabase-swift" */;
+			productName = Supabase;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 8A81E7C17076873D3AF2F940 /* Project object */;
 }
