@@ -11,9 +11,23 @@ import Foundation
 extension SyncingJournalRepository {
     // MARK: Push payloads
 
+    /// Deletion-state columns for a push. Ordinary edits send nothing for
+    /// `deleted_at`, so a plain update can never clear a remote tombstone;
+    /// only a pending delete (timestamp) or an explicit restore (null)
+    /// writes the column.
+    static func tombstoneValues(_ record: some SyncStatusStorable) -> [String: JSONValue] {
+        if let deletedAt = record.deletedAt {
+            return ["deletedAt": .string(SyncTimestamp.string(for: deletedAt))]
+        }
+        if record.pendingReactivation {
+            return ["deletedAt": .null]
+        }
+        return [:]
+    }
+
     static func journalValues(_ record: JournalRecord, userId: UUID) -> [String: JSONValue]? {
         guard let snapshot = jsonValue(from: record.matchSnapshotData) else { return nil }
-        return [
+        var values: [String: JSONValue] = [
             "id": .string(record.id.uuidString),
             "userId": .string(userId.uuidString),
             "fixtureId": .number(Double(record.fixtureId)),
@@ -21,17 +35,18 @@ extension SyncingJournalRepository {
             "currentPhase": .string(record.currentPhaseRaw),
             "matchSnapshot": snapshot,
             "createdAt": .string(SyncTimestamp.string(for: record.createdAt)),
-            // Always null: pushes re-activate a remotely tombstoned row
-            // (last-write-wins over a remote delete by the same user).
-            "deletedAt": .null,
         ]
+        values.merge(tombstoneValues(record)) { current, _ in current }
+        return values
     }
 
     static func noteValues(_ record: NoteRecord, userId: UUID, journalId: UUID) -> [String: JSONValue]? {
         var values: [String: JSONValue] = baseValues(
             id: record.id, journalId: journalId, userId: userId, createdAt: record.createdAt
         )
+        values.merge(tombstoneValues(record)) { current, _ in current }
         values["minute"] = record.minute.map { .number(Double($0)) } ?? .null
+        values["addedTime"] = record.addedTime.map { .number(Double($0)) } ?? .null
         values["category"] = .string(record.categoryRaw)
         values["tags"] = .array(record.tagsRaw.map { .string($0) })
         values["teamSide"] = .string(record.teamRefRaw)
@@ -47,12 +62,25 @@ extension SyncingJournalRepository {
         var values = baseValues(
             id: record.id, journalId: journalId, userId: userId, createdAt: record.createdAt
         )
+        values.merge(tombstoneValues(record)) { current, _ in current }
         values["teamSide"] = .string(record.teamSideRaw)
         values["minute"] = record.minute.map { .number(Double($0)) } ?? .null
+        values["addedTime"] = record.addedTime.map { .number(Double($0)) } ?? .null
         values["gamePhase"] = .string(record.phaseRaw)
+        // The `formation` column is an indexable copy of the payload's
+        // label, always written from the payload so the two stay aligned.
+        values["formation"] = formationLabel(from: payload).map { .string($0) } ?? .null
         values["payload"] = payload
         values["description"] = record.note.map { .string($0) } ?? .null
         return values
+    }
+
+    /// `SnapshotPayload.formationLabel` read off the encoded payload JSON.
+    static func formationLabel(from payload: JSONValue) -> String? {
+        if case .object(let object) = payload, case .string(let label)? = object["formationLabel"] {
+            return label
+        }
+        return nil
     }
 
     static func halfTimeReviewValues(
@@ -65,6 +93,7 @@ extension SyncingJournalRepository {
         var values = baseValues(
             id: record.id, journalId: journalId, userId: userId, createdAt: record.createdAt
         )
+        values.merge(tombstoneValues(record)) { current, _ in current }
         values["homeAssessment"] = record.homeAssessmentData.flatMap { jsonValue(from: $0) } ?? .null
         values["awayAssessment"] = record.awayAssessmentData.flatMap { jsonValue(from: $0) } ?? .null
         values["problems"] = problems
@@ -82,6 +111,7 @@ extension SyncingJournalRepository {
         var values = baseValues(
             id: record.id, journalId: journalId, userId: userId, createdAt: record.createdAt
         )
+        values.merge(tombstoneValues(record)) { current, _ in current }
         values["overview"] = record.overview.map { .string($0) } ?? .null
         values["keySnapshotIds"] = keySnapshotIds
         values["playerObservations"] = playerObservations
@@ -98,7 +128,6 @@ extension SyncingJournalRepository {
             "journalId": .string(journalId.uuidString),
             "userId": .string(userId.uuidString),
             "createdAt": .string(SyncTimestamp.string(for: createdAt)),
-            "deletedAt": .null,
         ]
     }
 
@@ -150,6 +179,7 @@ extension SyncingJournalRepository {
         let record = NoteRecord(
             id: row.id,
             minute: integerValue(row, "minute"),
+            addedTime: integerValue(row, "addedTime"),
             categoryRaw: category,
             tagsRaw: stringArray(row, "tags") ?? [],
             teamRefRaw: text(row, "teamSide") ?? "both",
@@ -171,6 +201,7 @@ extension SyncingJournalRepository {
             let content = text(row, "content")
         else { return false }
         record.minute = integerValue(row, "minute")
+        record.addedTime = integerValue(row, "addedTime")
         record.categoryRaw = category
         record.tagsRaw = stringArray(row, "tags") ?? []
         record.teamRefRaw = text(row, "teamSide") ?? "both"
@@ -192,6 +223,7 @@ extension SyncingJournalRepository {
             id: row.id,
             teamSideRaw: teamSide,
             minute: integerValue(row, "minute"),
+            addedTime: integerValue(row, "addedTime"),
             phaseRaw: gamePhase,
             payloadData: payloadData,
             note: text(row, "description"),
@@ -213,6 +245,7 @@ extension SyncingJournalRepository {
         else { return false }
         record.teamSideRaw = teamSide
         record.minute = integerValue(row, "minute")
+        record.addedTime = integerValue(row, "addedTime")
         record.phaseRaw = gamePhase
         record.payloadData = payloadData
         record.note = text(row, "description")

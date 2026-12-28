@@ -33,10 +33,17 @@ final class JournalRecord {
     var syncStateRaw: String = SyncState.pending.rawValue
     var syncAttempts: Int = 0
     var lastSyncError: String?
-    /// Server-authoritative `updated_at` of the version the cloud last
-    /// accepted; doubles as the optimistic-concurrency token for updates.
+    /// Exact server `updated_at` text of the version the cloud last
+    /// accepted; `baseRevision` beside it is the concurrency token.
     var baseVersion: String?
+    var baseRevision: Int?
     var nextRetryAt: Date?
+    /// Soft-delete tombstone (`nil` = active). Set only by an explicit
+    /// delete; the row stays stored until its tombstone is pushed.
+    var deletedAt: Date?
+    /// An explicit restore is queued: the next push may clear a remote
+    /// tombstone. Ordinary updates never resurrect deleted rows.
+    var pendingReactivation = false
 
     init(
         id: UUID,
@@ -63,6 +70,9 @@ final class JournalRecord {
 final class NoteRecord {
     @Attribute(.unique) var id: UUID
     var minute: Int?
+    /// Stoppage/extra minutes so entries can represent 45+3 / 90+5
+    /// (mirrors the `added_time` column).
+    var addedTime: Int?
     var categoryRaw: String
     var tagsRaw: [String]
     var teamRefRaw: String
@@ -77,11 +87,19 @@ final class NoteRecord {
     var syncAttempts: Int = 0
     var lastSyncError: String?
     var baseVersion: String?
+    var baseRevision: Int?
     var nextRetryAt: Date?
+    /// Soft-delete tombstone (`nil` = active). Set only by an explicit
+    /// delete; the row stays stored until its tombstone is pushed.
+    var deletedAt: Date?
+    /// An explicit restore is queued: the next push may clear a remote
+    /// tombstone. Ordinary updates never resurrect deleted rows.
+    var pendingReactivation = false
 
     init(
         id: UUID,
         minute: Int?,
+        addedTime: Int? = nil,
         categoryRaw: String,
         tagsRaw: [String],
         teamRefRaw: String,
@@ -91,6 +109,7 @@ final class NoteRecord {
     ) {
         self.id = id
         self.minute = minute
+        self.addedTime = addedTime
         self.categoryRaw = categoryRaw
         self.tagsRaw = tagsRaw
         self.teamRefRaw = teamRefRaw
@@ -105,6 +124,8 @@ final class SnapshotRecord {
     @Attribute(.unique) var id: UUID
     var teamSideRaw: String
     var minute: Int?
+    /// Stoppage/extra minutes (mirrors the `added_time` column).
+    var addedTime: Int?
     var phaseRaw: String
     /// JSON-encoded `SnapshotPayload`.
     var payloadData: Data
@@ -118,12 +139,20 @@ final class SnapshotRecord {
     var syncAttempts: Int = 0
     var lastSyncError: String?
     var baseVersion: String?
+    var baseRevision: Int?
     var nextRetryAt: Date?
+    /// Soft-delete tombstone (`nil` = active). Set only by an explicit
+    /// delete; the row stays stored until its tombstone is pushed.
+    var deletedAt: Date?
+    /// An explicit restore is queued: the next push may clear a remote
+    /// tombstone. Ordinary updates never resurrect deleted rows.
+    var pendingReactivation = false
 
     init(
         id: UUID,
         teamSideRaw: String,
         minute: Int?,
+        addedTime: Int? = nil,
         phaseRaw: String,
         payloadData: Data,
         note: String?,
@@ -132,6 +161,7 @@ final class SnapshotRecord {
         self.id = id
         self.teamSideRaw = teamSideRaw
         self.minute = minute
+        self.addedTime = addedTime
         self.phaseRaw = phaseRaw
         self.payloadData = payloadData
         self.note = note
@@ -175,7 +205,14 @@ final class HalfTimeReviewRecord {
     var syncAttempts: Int = 0
     var lastSyncError: String?
     var baseVersion: String?
+    var baseRevision: Int?
     var nextRetryAt: Date?
+    /// Soft-delete tombstone (`nil` = active). Set only by an explicit
+    /// delete; the row stays stored until its tombstone is pushed.
+    var deletedAt: Date?
+    /// An explicit restore is queued: the next push may clear a remote
+    /// tombstone. Ordinary updates never resurrect deleted rows.
+    var pendingReactivation = false
 
     init(
         id: UUID,
@@ -212,7 +249,14 @@ final class PostMatchReviewRecord {
     var syncAttempts: Int = 0
     var lastSyncError: String?
     var baseVersion: String?
+    var baseRevision: Int?
     var nextRetryAt: Date?
+    /// Soft-delete tombstone (`nil` = active). Set only by an explicit
+    /// delete; the row stays stored until its tombstone is pushed.
+    var deletedAt: Date?
+    /// An explicit restore is queued: the next push may clear a remote
+    /// tombstone. Ordinary updates never resurrect deleted rows.
+    var pendingReactivation = false
 
     init(
         id: UUID,

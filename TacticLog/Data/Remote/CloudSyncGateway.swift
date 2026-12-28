@@ -5,8 +5,9 @@ import Supabase
 // Cloud sync wire layer for PostgREST (Postgres is the source of truth).
 //
 // Conventions mirroring `supabase/migrations`:
-// * Rows carry server-managed `updated_at` (the sync cursor + optimistic
-//   concurrency token) and soft-delete `deleted_at` tombstones.
+// * Rows carry server-managed `updated_at` (the pull cursor) and
+//   `revision` (the optimistic-concurrency token; trigger-maintained).
+//   Soft-delete `deleted_at` tombstones sync like normal rows.
 // * The compound keyset filter `(updated_at, id) > (cursor)` is expressed
 //   as the PostgREST OR-composition
 //   `updated_at.gt.V , and(updated_at.eq.V, id.gt.UUID)` — equivalent to a
@@ -32,31 +33,27 @@ enum CloudTable: String, CaseIterable, Sendable {
 struct CloudRow: Sendable {
     let table: CloudTable
     let id: UUID
-    /// Exact server `updated_at` text.
+    /// Exact server `updated_at` text (pull cursor component).
     let version: String
     /// Parsed `version` when representable, for ordering/LWW decisions.
     let versionDate: Date?
+    /// Server-maintained row revision — the optimistic-concurrency token.
+    let revision: Int?
     let deletedAt: String?
     let values: [String: JSONValue]
 
     var isDeleted: Bool { deletedAt != nil }
+    var deletedDate: Date? { deletedAt.flatMap(SyncTimestamp.date(from:)) }
 }
 
-struct CloudMutationResult: Equatable, Sendable {
-    enum Outcome: Equatable {
-        /// Row written (or re-activated after a remote tombstone).
-        case applied
-        /// The row exists remotely at a different `updated_at` than our
-        /// base — a concurrent edit on another device.
-        case versionConflict
-        /// Conditional update matched nothing because the row does not
-        /// exist remotely (insert never landed).
-        case missingRemotely
-    }
-
-    let outcome: Outcome
-    /// Server `updated_at` of the accepted version when `.applied`.
-    let version: String?
+enum CloudMutationResult: Sendable {
+    /// Row written; carries the server tokens of the accepted version.
+    case applied(version: String?, revision: Int?)
+    /// The mutation could not apply. `remote` is the current server row
+    /// (freshly fetched, never our own payload): `nil` means the row does
+    /// not exist remotely. Callers resolve against the actual remote state
+    /// — nothing is ever re-sent blind.
+    case rejected(remote: CloudRow?)
 }
 
 enum CloudGatewayError: Error, Equatable, Sendable {
@@ -71,14 +68,21 @@ enum CloudGatewayError: Error, Equatable, Sendable {
 
 protocol CloudSyncGateway: Sendable {
     /// One keyset page of rows changed since `cursor`, oldest first.
+    /// A nil cursor fetches from the beginning of the table (the user's
+    /// rows, per RLS), so a fresh device pulls everything.
     func fetch(table: CloudTable, since cursor: SyncCursor?, limit: Int) async throws -> [CloudRow]
-    /// Idempotent create; a unique-violation on `id` falls back to update
-    /// (the previous response was lost, the row already exists).
+    /// Single row by id including tombstones; nil when absent.
+    func fetchRow(table: CloudTable, id: UUID) async throws -> CloudRow?
+    /// Idempotent create. A unique violation on the client UUID means an
+    /// earlier insert landed with its response lost; the current remote
+    /// row is reported via `.rejected(remote:)` for policy-based recovery.
     func insert(table: CloudTable, id: UUID, values: [String: JSONValue]) async throws -> CloudMutationResult
-    /// Update guarded by `baseVersion` (optimistic concurrency). A nil or
-    /// mismatched version never overwrites: `.versionConflict` /
-    /// `.missingRemotely` is reported instead.
-    func update(table: CloudTable, id: UUID, values: [String: JSONValue], baseVersion: String?) async throws -> CloudMutationResult
+    /// Update guarded by `baseRevision` (optimistic concurrency). Any
+    /// mismatch never overwrites: the current remote row is reported via
+    /// `.rejected(remote:)`, `nil` remote meaning the row vanished.
+    func update(
+        table: CloudTable, id: UUID, values: [String: JSONValue], baseRevision: Int?
+    ) async throws -> CloudMutationResult
 }
 
 // MARK: - Supabase implementation
@@ -117,45 +121,53 @@ struct SupabaseCloudGateway: CloudSyncGateway {
                 .insert(values, returning: .representation)
                 .execute()
                 .value
-            return .init(outcome: .applied, version: rows.first.flatMap { Self.string($0["updatedAt"]) })
+            let row = rows.first.flatMap { Self.row(from: $0, table: table) }
+            return .applied(version: row?.version, revision: row?.revision)
         } catch let error as PostgrestError where error.code == "23505" {
             // Client-UUID key already present: an earlier insert landed but
-            // its response was lost. Re-send unconditionally (idempotent).
-            return try await update(table: table, id: id, values: values, baseVersion: nil)
+            // its response was lost. Report the actual remote state; the
+            // sync policy decides (never re-send blindly).
+            return .rejected(remote: try? await fetchRow(table: table, id: id))
         } catch {
             throw Self.map(error)
         }
     }
 
-    func update(table: CloudTable, id: UUID, values: [String: JSONValue], baseVersion: String?) async throws -> CloudMutationResult {
+    func update(
+        table: CloudTable, id: UUID, values: [String: JSONValue], baseRevision: Int?
+    ) async throws -> CloudMutationResult {
         var query = try client.from(table.rawValue)
             .update(values, returning: .representation)
             .eq("id", value: id.uuidString)
-        if let baseVersion {
-            query = query.eq("updated_at", value: baseVersion)
+        if let baseRevision {
+            query = query.eq("revision", value: String(baseRevision))
         }
         do {
             let rows: [[String: JSONValue]] = try await query.execute().value
-            if let version = rows.first.flatMap({ Self.string($0["updatedAt"]) }) {
-                return .init(outcome: .applied, version: version)
+            if let row = rows.first.flatMap({ Self.row(from: $0, table: table) }) {
+                return .applied(version: row.version, revision: row.revision)
             }
-            // Zero rows: either the version moved (concurrent edit) or the
-            // row is gone (insert never landed). Distinguish with a probe.
-            let present = try await exists(table: table, id: id)
-            return .init(outcome: present ? .versionConflict : .missingRemotely, version: nil)
+            // Zero rows: the revision moved (concurrent edit) or the row is
+            // gone (insert never landed). Fetch the current state so the
+            // caller can resolve against it.
+            return .rejected(remote: try await fetchRow(table: table, id: id))
         } catch {
             throw Self.map(error)
         }
     }
 
-    private func exists(table: CloudTable, id: UUID) async throws -> Bool {
-        let rows: [[String: JSONValue]] = try await client.from(table.rawValue)
-            .select("id")
-            .eq("id", value: id.uuidString)
-            .limit(1)
-            .execute()
-            .value
-        return !rows.isEmpty
+    func fetchRow(table: CloudTable, id: UUID) async throws -> CloudRow? {
+        do {
+            let rows: [[String: JSONValue]] = try await client.from(table.rawValue)
+                .select("*")
+                .eq("id", value: id.uuidString)
+                .limit(1)
+                .execute()
+                .value
+            return rows.first.flatMap { Self.row(from: $0, table: table) }
+        } catch {
+            throw Self.map(error)
+        }
     }
 
     // MARK: Mapping
@@ -166,11 +178,15 @@ struct SupabaseCloudGateway: CloudSyncGateway {
             let id = UUID(uuidString: idText),
             let version = string(columns["updatedAt"])
         else { return nil }
+        let revision: Int?
+        if case .number(let value)? = columns["revision"] { revision = Int(value) }
+        else { revision = nil }
         return CloudRow(
             table: table,
             id: id,
             version: version,
             versionDate: SyncTimestamp.date(from: version),
+            revision: revision,
             deletedAt: string(columns["deletedAt"]),
             values: columns
         )

@@ -102,6 +102,7 @@ final class LocalJournalRepository: JournalRepository {
         let record = NoteRecord(
             id: note.id,
             minute: note.minute,
+            addedTime: note.addedTime,
             categoryRaw: note.category.rawValue,
             tagsRaw: note.additionalTags.map(\.rawValue),
             teamRefRaw: note.teamRef.rawValue,
@@ -129,6 +130,7 @@ final class LocalJournalRepository: JournalRepository {
             id: snapshot.id,
             teamSideRaw: snapshot.teamSide.rawValue,
             minute: snapshot.minute,
+            addedTime: snapshot.addedTime,
             phaseRaw: snapshot.phase.rawValue,
             payloadData: payloadData,
             note: snapshot.note,
@@ -184,8 +186,8 @@ final class LocalJournalRepository: JournalRepository {
             return JournalEntry(
                 journal: try Self.domainJournal(from: record),
                 matchInfo: info,
-                noteCount: record.notes.count,
-                snapshotCount: record.snapshots.count
+                noteCount: record.notes.filter { $0.deletedAt == nil }.count,
+                snapshotCount: record.snapshots.filter { $0.deletedAt == nil }.count
             )
         }
     }
@@ -195,6 +197,7 @@ final class LocalJournalRepository: JournalRepository {
             throw JournalRepositoryError.journalNotFound(journalId)
         }
         return try record.notes
+            .filter { $0.deletedAt == nil }
             .sorted { $0.createdAt < $1.createdAt }
             .map { try Self.domainNote(from: $0, journalId: journalId) }
     }
@@ -204,6 +207,7 @@ final class LocalJournalRepository: JournalRepository {
             throw JournalRepositoryError.journalNotFound(journalId)
         }
         return try record.snapshots
+            .filter { $0.deletedAt == nil }
             .sorted { $0.createdAt < $1.createdAt }
             .map { try Self.domainSnapshot(from: $0, journalId: journalId) }
     }
@@ -211,16 +215,78 @@ final class LocalJournalRepository: JournalRepository {
     func snapshot(id: UUID) async throws -> TacticalSnapshot? {
         let context = container.mainContext
         let descriptor = FetchDescriptor<SnapshotRecord>(predicate: #Predicate { $0.id == id })
-        guard let record = try context.fetch(descriptor).first else { return nil }
+        guard let record = try context.fetch(descriptor).first, record.deletedAt == nil else { return nil }
         guard let journalId = record.journal?.id else { return nil }
         return try Self.domainSnapshot(from: record, journalId: journalId)
+    }
+
+    // MARK: - Soft deletes and explicit restores
+
+    func deleteJournal(id: UUID) async throws {
+        guard let journal = try fetchJournalRecord(id: id) else {
+            throw JournalRepositoryError.journalNotFound(id)
+        }
+        journal.deletedAt = Date()
+        journal.pendingReactivation = false
+        journal.markLocalEdit()
+        // Children survive their parent's tombstone: restoring the journal
+        // brings the full analysis back.
+        try container.mainContext.save()
+    }
+
+    func deleteNote(id: UUID) async throws {
+        let descriptor = FetchDescriptor<NoteRecord>(predicate: #Predicate { $0.id == id })
+        guard let note = try container.mainContext.fetch(descriptor).first, note.deletedAt == nil else { return }
+        note.deletedAt = Date()
+        note.pendingReactivation = false
+        note.markLocalEdit()
+        try container.mainContext.save()
+    }
+
+    func deleteSnapshot(id: UUID) async throws {
+        let descriptor = FetchDescriptor<SnapshotRecord>(predicate: #Predicate { $0.id == id })
+        guard let snapshot = try container.mainContext.fetch(descriptor).first, snapshot.deletedAt == nil else { return }
+        snapshot.deletedAt = Date()
+        snapshot.pendingReactivation = false
+        snapshot.markLocalEdit()
+        try container.mainContext.save()
+    }
+
+    func restoreJournal(id: UUID) async throws {
+        let descriptor = FetchDescriptor<JournalRecord>(predicate: #Predicate { $0.id == id })
+        guard let journal = try container.mainContext.fetch(descriptor).first,
+              journal.userId == activeUserId, journal.deletedAt != nil else { return }
+        journal.deletedAt = nil
+        journal.pendingReactivation = true
+        journal.markLocalEdit()
+        try container.mainContext.save()
+    }
+
+    func restoreNote(id: UUID) async throws {
+        let descriptor = FetchDescriptor<NoteRecord>(predicate: #Predicate { $0.id == id })
+        guard let note = try container.mainContext.fetch(descriptor).first, note.deletedAt != nil else { return }
+        note.deletedAt = nil
+        note.pendingReactivation = true
+        note.markLocalEdit()
+        try container.mainContext.save()
+    }
+
+    func restoreSnapshot(id: UUID) async throws {
+        let descriptor = FetchDescriptor<SnapshotRecord>(predicate: #Predicate { $0.id == id })
+        guard let snapshot = try container.mainContext.fetch(descriptor).first, snapshot.deletedAt != nil else { return }
+        snapshot.deletedAt = nil
+        snapshot.pendingReactivation = true
+        snapshot.markLocalEdit()
+        try container.mainContext.save()
     }
 
     // MARK: - Helpers
 
     private func fetchJournalRecords() throws -> [JournalRecord] {
         let currentUserID = activeUserId
-        let descriptor = FetchDescriptor<JournalRecord>(predicate: #Predicate { $0.userId == currentUserID })
+        let descriptor = FetchDescriptor<JournalRecord>(
+            predicate: #Predicate { $0.userId == currentUserID && $0.deletedAt == nil }
+        )
         return try container.mainContext.fetch(descriptor)
     }
 
@@ -265,6 +331,7 @@ final class LocalJournalRepository: JournalRepository {
             id: record.id,
             journalId: journalId,
             minute: record.minute,
+            addedTime: record.addedTime,
             category: category,
             additionalTags: tags,
             teamRef: teamRef,
@@ -292,6 +359,7 @@ final class LocalJournalRepository: JournalRepository {
             journalId: journalId,
             teamSide: teamSide,
             minute: record.minute,
+            addedTime: record.addedTime,
             phase: phase,
             payload: payload,
             note: record.note,

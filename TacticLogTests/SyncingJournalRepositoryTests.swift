@@ -5,18 +5,20 @@ import SwiftData
 
 // MARK: - Test doubles
 
-/// Scripted cloud stand-in: serves queued fetch pages, records every
-/// mutation, and can fail inserts/updates on demand.
+/// Cloud stand-in with a miniature remote store: rows are materialized
+/// from insert/update payloads, carry server-managed revisions, and expose
+/// helpers to simulate concurrent edits and deletes from another device.
+/// Fetch pages are still scripted per table so pull behaviour is explicit.
 actor FakeGateway: CloudSyncGateway {
     private(set) var insertCalls: [(table: CloudTable, id: UUID, values: [String: JSONValue])] = []
-    private(set) var updateCalls: [(table: CloudTable, id: UUID, base: String?)] = []
+    private(set) var updateCalls: [(table: CloudTable, id: UUID, values: [String: JSONValue], base: Int?)] = []
     private(set) var fetchCalls: [(table: CloudTable, since: SyncCursor?)] = []
+    private(set) var fetchRowCalls: [(table: CloudTable, id: UUID)] = []
 
     var insertError: (any Error)?
     var updateError: (any Error)?
-    /// One-shot replacement for the next update result (conflict scripts).
-    var nextUpdateResult: CloudMutationResult?
     var fetchQueues: [CloudTable: [[CloudRow]]] = [:]
+    private var rows: [CloudTable: [UUID: CloudRow]] = [:]
     private var versionCounter = 0
 
     private func nextVersion() -> String {
@@ -33,22 +35,94 @@ actor FakeGateway: CloudSyncGateway {
         return page
     }
 
+    func fetchRow(table: CloudTable, id: UUID) async throws -> CloudRow? {
+        fetchRowCalls.append((table, id))
+        return rows[table]?[id]
+    }
+
     func insert(table: CloudTable, id: UUID, values: [String: JSONValue]) async throws -> CloudMutationResult {
         insertCalls.append((table, id, values))
         if let insertError { throw insertError }
-        return .init(outcome: .applied, version: nextVersion())
+        if let stored = rows[table]?[id] {
+            // Unique violation on the client UUID: report the real row.
+            return .rejected(remote: stored)
+        }
+        let row = materialize(table: table, id: id, values: values, revision: 1, previous: nil)
+        rows[table, default: [:]][id] = row
+        return .applied(version: row.version, revision: row.revision)
     }
 
     func update(
-        table: CloudTable, id: UUID, values: [String: JSONValue], baseVersion: String?
+        table: CloudTable, id: UUID, values: [String: JSONValue], baseRevision: Int?
     ) async throws -> CloudMutationResult {
-        updateCalls.append((table, id, baseVersion))
-        if let override = nextUpdateResult {
-            nextUpdateResult = nil
-            return override
-        }
+        updateCalls.append((table, id, values, baseRevision))
         if let updateError { throw updateError }
-        return .init(outcome: .applied, version: nextVersion())
+        guard let stored = rows[table]?[id] else { return .rejected(remote: nil) }
+        guard stored.revision == baseRevision else {
+            return .rejected(remote: stored) // optimistic concurrency: moved
+        }
+        let row = materialize(
+            table: table, id: id, values: values,
+            revision: (stored.revision ?? 0) + 1, previous: stored
+        )
+        rows[table, default: [:]][id] = row
+        return .applied(version: row.version, revision: row.revision)
+    }
+
+    // MARK: Store inspection & remote-device simulation
+
+    func storedRow(_ table: CloudTable, id: UUID) -> CloudRow? { rows[table]?[id] }
+
+    func seed(_ row: CloudRow) { rows[row.table, default: [:]][row.id] = row }
+
+    /// Another device soft-deleted the row: tombstone + revision bump.
+    func simulateRemoteDelete(
+        table: CloudTable, id: UUID, deletedAt: String = "2026-01-05T09:00:00+00:00"
+    ) {
+        guard let stored = rows[table]?[id] else { return }
+        var values = stored.values
+        values["deletedAt"] = .string(deletedAt)
+        values["updatedAt"] = .string(deletedAt)
+        rows[table]?[id] = CloudRow(
+            table: table, id: id, version: deletedAt,
+            versionDate: SyncTimestamp.date(from: deletedAt),
+            revision: (stored.revision ?? 0) + 1, deletedAt: deletedAt, values: values
+        )
+    }
+
+    /// Another device updated the row: revision bumps, content untouched.
+    func simulateRemoteEdit(
+        table: CloudTable, id: UUID, updatedAt: String = "2026-01-05T11:00:00+00:00"
+    ) {
+        guard let stored = rows[table]?[id] else { return }
+        var values = stored.values
+        values["updatedAt"] = .string(updatedAt)
+        rows[table]?[id] = CloudRow(
+            table: table, id: id, version: updatedAt,
+            versionDate: SyncTimestamp.date(from: updatedAt),
+            revision: (stored.revision ?? 0) + 1, deletedAt: stored.deletedAt, values: values
+        )
+    }
+
+    /// Mirrors PostgREST + trigger semantics: payload columns overwrite,
+    /// absent columns keep their stored value, `updated_at`/`revision` are
+    /// always server-assigned.
+    private func materialize(
+        table: CloudTable, id: UUID, values: [String: JSONValue],
+        revision: Int, previous: CloudRow?
+    ) -> CloudRow {
+        var merged = previous?.values ?? [:]
+        for (key, value) in values { merged[key] = value }
+        let version = nextVersion()
+        merged["updatedAt"] = .string(version)
+        merged["revision"] = .number(Double(revision))
+        var deletedAt: String?
+        if case .string(let text)? = merged["deletedAt"] { deletedAt = text }
+        return CloudRow(
+            table: table, id: id, version: version,
+            versionDate: SyncTimestamp.date(from: version),
+            revision: revision, deletedAt: deletedAt, values: merged
+        )
     }
 }
 
@@ -74,14 +148,16 @@ actor GateGateway: CloudSyncGateway {
         throw GateError()
     }
 
+    func fetchRow(table: CloudTable, id: UUID) async throws -> CloudRow? { nil }
+
     func insert(table: CloudTable, id: UUID, values: [String: JSONValue]) async throws -> CloudMutationResult {
-        .init(outcome: .applied, version: "ver-gate")
+        .applied(version: "ver-gate", revision: 1)
     }
 
     func update(
-        table: CloudTable, id: UUID, values: [String: JSONValue], baseVersion: String?
+        table: CloudTable, id: UUID, values: [String: JSONValue], baseRevision: Int?
     ) async throws -> CloudMutationResult {
-        .init(outcome: .applied, version: "ver-gate")
+        .applied(version: "ver-gate", revision: 1)
     }
 }
 
@@ -148,6 +224,13 @@ struct SyncingJournalRepositoryTests {
         return Fixture(repo: repo, local: local, gateway: gateway, auth: auth, container: container, clock: clock)
     }
 
+    private func onlineFixture(userID uid: UUID = UUID()) throws -> Fixture {
+        let f = try makeFixture()
+        f.auth.ready = true
+        f.auth.userID = uid
+        return f
+    }
+
     private func makeMatch(fixtureId: Int = 900_001) -> FootballMatch {
         FootballMatch(
             providerFixtureId: fixtureId,
@@ -162,6 +245,10 @@ struct SyncingJournalRepositoryTests {
 
     private func journalRecord(_ container: ModelContainer, id: UUID) -> JournalRecord? {
         (try? container.mainContext.fetch(FetchDescriptor<JournalRecord>()))?.first { $0.id == id }
+    }
+
+    private func noteRecord(_ container: ModelContainer, id: UUID) -> NoteRecord? {
+        (try? container.mainContext.fetch(FetchDescriptor<NoteRecord>()))?.first { $0.id == id }
     }
 
     private func string(_ value: JSONValue?) -> String? {
@@ -219,10 +306,8 @@ struct SyncingJournalRepositoryTests {
 
     @Test("Journals push before their children; note insert carries parent and user ids")
     func parentBeforeChild() async throws {
-        let f = try makeFixture()
-        f.auth.ready = true
-        let uid = UUID()
-        f.auth.userID = uid
+        let f = try onlineFixture()
+        let uid = try #require(f.auth.userID)
 
         let journal = try await f.repo.startAnalysis(for: makeMatch())
         let note = MatchNote(journalId: journal.id, minute: 30, category: .general, content: "Set-piece routine")
@@ -237,13 +322,13 @@ struct SyncingJournalRepositoryTests {
         #expect(string(calls[1].values["journalId"]) == journal.id.uuidString)
         #expect(string(calls[1].values["userId"]) == uid.uuidString)
         #expect(string(calls[1].values["content"]) == "Set-piece routine")
+        // Ordinary inserts state nothing about tombstones except null.
+        #expect(calls[1].values["deletedAt"] == nil || calls[1].values["deletedAt"] == .null)
     }
 
     @Test("Children wait while the parent journal push fails, then flow after it heals")
     func childrenGateOnParent() async throws {
-        let f = try makeFixture()
-        f.auth.ready = true
-        f.auth.userID = UUID()
+        let f = try onlineFixture()
         let journal = try await f.repo.startAnalysis(for: makeMatch())
         let note = MatchNote(journalId: journal.id, minute: 5, category: .general, content: "Wait for me")
         try await f.repo.addNote(note)
@@ -288,9 +373,7 @@ struct SyncingJournalRepositoryTests {
 
     @Test("Transient push failure schedules exponential backoff; retry lands later")
     func backoffAndRetry() async throws {
-        let f = try makeFixture()
-        f.auth.ready = true
-        f.auth.userID = UUID()
+        let f = try onlineFixture()
         let journal = try await f.repo.startAnalysis(for: makeMatch())
 
         await f.gateway.setInsertError(CloudGatewayError.transient("offline"))
@@ -317,13 +400,12 @@ struct SyncingJournalRepositoryTests {
         record = try #require(journalRecord(f.container, id: journal.id))
         #expect(record.syncState == .synced)
         #expect(record.baseVersion == "ver-1")
+        #expect(record.baseRevision == 1)
     }
 
     @Test("Unauthorized keeps rows queued without burning backoff attempts")
     func unauthorizedKeepsQueue() async throws {
-        let f = try makeFixture()
-        f.auth.ready = true
-        f.auth.userID = UUID()
+        let f = try onlineFixture()
         let journal = try await f.repo.startAnalysis(for: makeMatch())
         await f.repo.runSyncPass() // journal synced
 
@@ -337,43 +419,42 @@ struct SyncingJournalRepositoryTests {
         #expect(record.syncAttempts == 0)
     }
 
-    // MARK: Version tokens / conflicts
+    // MARK: Revision-guarded updates / conflicts
 
-    @Test("Updates carry the server version token; a detected conflict re-pushes unguarded (last-write-wins)")
-    func optimisticConcurrencyToken() async throws {
-        let f = try makeFixture()
-        f.auth.ready = true
-        f.auth.userID = UUID()
+    @Test("Server revision is stored and replayed; a two-device conflict resolves via the refetched remote row, never unguarded")
+    func optimisticConcurrencyRevisionGuard() async throws {
+        let f = try onlineFixture()
         let journal = try await f.repo.startAnalysis(for: makeMatch())
         await f.repo.runSyncPass()
         let record = try #require(journalRecord(f.container, id: journal.id))
         #expect(record.baseVersion == "ver-1")
+        #expect(record.baseRevision == 1) // revision recorded from the insert
 
         try await f.repo.updatePhase(.firstHalf, for: journal.id)
-        // Remote copy moved underneath us on another device.
-        await f.gateway.setNextUpdateResult(.init(outcome: .versionConflict, version: nil))
+        // The same journal is edited on a second device: remote revision moves.
+        await f.gateway.simulateRemoteEdit(table: .journals, id: journal.id)
+
         await f.repo.runSyncPass()
 
-        // Guarded attempt failed with a conflict; the pass' second push
-        // re-sends without the stale token instead of silently overwriting.
-        let updates = await f.gateway.updateCalls
-        #expect(updates.count == 1)
-        #expect(updates[0].base == "ver-1")
-        let inserts = await f.gateway.insertCalls
-        #expect(inserts.count == 2) // original + unguarded conflict re-push
+        let updates = await f.gateway.updateCalls.filter { $0.table == .journals }
+        // First the guarded attempt fails against the stale revision; the
+        // resolver refetches the remote row and retries guarded on revision 2.
+        #expect(updates.map(\.base) == [1, 2])
+        #expect(updates.allSatisfy { $0.base != nil }) // never an unguarded update
         #expect(record.syncState == .synced)
-        #expect(record.baseVersion == "ver-2")
+        #expect(record.baseRevision == 3) // tokens adopted from the accepted write
         #expect(record.currentPhaseRaw == "first_half")
+        #expect(record.lastSyncError == "version_conflict_local_wins")
+        let stored = try #require(await f.gateway.storedRow(.journals, id: journal.id))
+        #expect(stored.revision == 3)
     }
 
     // MARK: Pull
 
     @Test("Pull applies remote-created journals and notes (other device)")
     func pullCreatesRemoteRows() async throws {
-        let f = try makeFixture()
-        f.auth.ready = true
-        let uid = UUID()
-        f.auth.userID = uid
+        let f = try onlineFixture()
+        let uid = try #require(f.auth.userID)
         await f.repo.runSyncPass() // nothing queued; cursors start fresh
 
         let journalId = UUID()
@@ -390,19 +471,19 @@ struct SyncingJournalRepositoryTests {
         let record = try #require(journalRecord(f.container, id: journalId))
         #expect(record.syncState == .synced)
         #expect(record.baseVersion == "2026-01-04T10:00:00+00:00")
+        #expect(record.baseRevision == 3)
     }
 
     @Test("Pull updates locally synced rows from newer remote versions")
     func pullUpdatesSyncedRows() async throws {
-        let f = try makeFixture()
-        f.auth.ready = true
-        let uid = UUID()
-        f.auth.userID = uid
+        let f = try onlineFixture()
+        let uid = try #require(f.auth.userID)
         let journal = try await f.repo.startAnalysis(for: makeMatch())
-        await f.repo.runSyncPass() // synced at ver-1
+        await f.repo.runSyncPass() // synced at ver-1 / revision 1
 
         await f.gateway.setFetchQueue(.journals, [Self.remoteJournalPage(
-            id: journal.id, userId: uid, phase: "half_time_review", version: "2026-01-06T10:00:00+00:00"
+            id: journal.id, userId: uid, phase: "half_time_review",
+            version: "2026-01-06T10:00:00+00:00", revision: 5
         )])
         await f.repo.runSyncPass()
 
@@ -410,14 +491,13 @@ struct SyncingJournalRepositoryTests {
         #expect(record.currentPhaseRaw == "half_time_review") // remote applied
         #expect(record.syncState == .synced)
         #expect(record.baseVersion == "2026-01-06T10:00:00+00:00")
+        #expect(record.baseRevision == 5)
     }
 
     @Test("Pull never overwrites unsynced local edits; newer local content wins")
     func pullPreservesPendingEdits() async throws {
-        let f = try makeFixture()
-        f.auth.ready = true
-        let uid = UUID()
-        f.auth.userID = uid
+        let f = try onlineFixture()
+        let uid = try #require(f.auth.userID)
         let journal = try await f.repo.startAnalysis(for: makeMatch())
         await f.repo.runSyncPass() // synced at ver-1
 
@@ -435,6 +515,7 @@ struct SyncingJournalRepositoryTests {
         var record = try #require(journalRecord(f.container, id: journal.id))
         #expect(record.currentPhaseRaw == "second_half") // local edit kept
         #expect(record.syncState == .pending)
+        #expect(record.deletedAt == nil)
 
         // Once connectivity returns, the local version lands last-write-wins.
         await f.gateway.setUpdateError(nil)
@@ -447,10 +528,8 @@ struct SyncingJournalRepositoryTests {
 
     @Test("A newer remote edit wins over an older unsynced local edit (documented LWW)")
     func pullRemoteNewerWins() async throws {
-        let f = try makeFixture()
-        f.auth.ready = true
-        let uid = UUID()
-        f.auth.userID = uid
+        let f = try onlineFixture()
+        let uid = try #require(f.auth.userID)
         let journal = try await f.repo.startAnalysis(for: makeMatch())
         await f.repo.runSyncPass() // synced at ver-1
 
@@ -468,47 +547,330 @@ struct SyncingJournalRepositoryTests {
         #expect(record.baseVersion == "2036-01-02T00:00:00+00:00")
     }
 
-    @Test("Tombstones delete synced rows; locally edited rows survive until re-pushed")
-    func tombstonePolicy() async throws {
-        let f = try makeFixture()
-        f.auth.ready = true
-        let uid = UUID()
-        f.auth.userID = uid
+    // MARK: Tombstones: deletes, resurrection rule, restores
+
+    @Test("Local deletes propagate tombstones; ordinary updates never send deleted_at; journals do not cascade")
+    func deleteOperationsPropagateTombstones() async throws {
+        let f = try onlineFixture()
+        let journal = try await f.repo.startAnalysis(for: makeMatch())
+        let note = MatchNote(journalId: journal.id, minute: 20, category: .pressing, content: "Trigger")
+        try await f.repo.addNote(note)
+        await f.repo.runSyncPass() // journal + note synced
+
+        try await f.repo.deleteNote(id: note.id)
+        await f.repo.runSyncPass()
+
+        let noteUpdates = await f.gateway.updateCalls.filter { $0.table == .notes }
+        #expect(noteUpdates.count == 1)
+        let tombstone = try #require(string(noteUpdates[0].values["deletedAt"]))
+        #expect(!tombstone.isEmpty) // the actual delete timestamp travels
+        let storedNote = try #require(await f.gateway.storedRow(.notes, id: note.id))
+        #expect(storedNote.isDeleted)
+        let localNote = try #require(noteRecord(f.container, id: note.id))
+        #expect(localNote.deletedAt != nil)
+        #expect(localNote.syncState == .synced) // tombstone acknowledged
+        #expect(try await f.repo.notes(journalId: journal.id).isEmpty)
+
+        try await f.repo.deleteJournal(id: journal.id)
+        await f.repo.runSyncPass()
+        let journalUpdates = await f.gateway.updateCalls.filter { $0.table == .journals }
+        #expect(journalUpdates.last?.values["deletedAt"] != nil)
+        let storedJournal = try #require(await f.gateway.storedRow(.journals, id: journal.id))
+        #expect(storedJournal.isDeleted)
+        #expect(try await f.repo.allEntries().isEmpty)
+        // Children are NOT cascade-deleted by their parent's tombstone.
+        let storedNoteAfter = try #require(await f.gateway.storedRow(.notes, id: note.id))
+        #expect(storedNoteAfter.deletedAt == tombstone) // untouched by the journal delete
+    }
+
+    @Test("A stale pending update cannot resurrect a remotely deleted note (push race)")
+    func stalePendingUpdateCannotResurrectRemoteTombstone() async throws {
+        let f = try onlineFixture()
+        let journal = try await f.repo.startAnalysis(for: makeMatch())
+        let note = MatchNote(journalId: journal.id, minute: 33, category: .general, content: "Original")
+        try await f.repo.addNote(note)
+        await f.repo.runSyncPass() // both synced
+
+        // Device A deletes the note (revision bumps on the server).
+        await f.gateway.simulateRemoteDelete(table: .notes, id: note.id)
+
+        // Device B holds a stale unsynced edit of the same note.
+        let local = try #require(noteRecord(f.container, id: note.id))
+        local.content = "Stale edit made before the delete"
+        local.markLocalEdit()
+        try f.container.mainContext.save()
+
+        await f.repo.runSyncPass()
+        // Push is attempted first, meets the tombstone through the guarded
+        // update, and the resolver adopts the delete instead of re-sending.
+        let noteUpdates = await f.gateway.updateCalls.filter { $0.table == .notes }
+        #expect(noteUpdates.count == 1)
+        #expect(noteUpdates[0].values["deletedAt"] == nil) // ordinary update sends no tombstone key
+        let record = try #require(noteRecord(f.container, id: note.id))
+        #expect(record.deletedAt != nil) // delete wins, locally too
+        #expect(record.syncState == .synced)
+        #expect(record.lastSyncError == "remote_delete_wins")
+        #expect(try await f.repo.notes(journalId: journal.id).isEmpty)
+
+        // Another pass: nothing re-pushes, the note stays deleted everywhere.
+        await f.repo.runSyncPass()
+        #expect(await f.gateway.updateCalls.filter { $0.table == .notes }.count == 1)
+        let stored = try #require(await f.gateway.storedRow(.notes, id: note.id))
+        #expect(stored.isDeleted)
+    }
+
+    @Test("A remote tombstone observed on pull beats a blocked local edit")
+    func remoteTombstoneBeatsPendingEditOnPull() async throws {
+        let f = try onlineFixture()
+        let uid = try #require(f.auth.userID)
+        let journal = try await f.repo.startAnalysis(for: makeMatch())
+        let note = MatchNote(journalId: journal.id, minute: 10, category: .general, content: "Vulnerable")
+        try await f.repo.addNote(note)
+        await f.repo.runSyncPass()
+
+        await f.gateway.simulateRemoteDelete(table: .notes, id: note.id)
+        let local = try #require(noteRecord(f.container, id: note.id))
+        local.content = "Edit that cannot push"
+        local.markLocalEdit()
+        try f.container.mainContext.save()
+
+        // The push fails (network), so the tombstone is applied by the pull.
+        await f.gateway.setUpdateError(CloudGatewayError.transient("offline"))
+        await f.gateway.setFetchQueue(.notes, [Self.remoteNotePage(
+            id: note.id, journalId: journal.id, userId: uid,
+            version: "2026-01-05T09:00:00+00:00", revision: 2,
+            deletedAt: "2026-01-05T09:00:00+00:00"
+        )])
+        await f.repo.runSyncPass()
+
+        let record = try #require(noteRecord(f.container, id: note.id))
+        #expect(record.deletedAt != nil)
+        #expect(record.syncState == .synced)
+        #expect(try await f.repo.notes(journalId: journal.id).isEmpty)
+
+        // When connectivity heals the adopted tombstone pushes nothing new.
+        await f.gateway.setUpdateError(nil)
+        f.clock.date = f.clock.date.addingTimeInterval(10)
+        await f.repo.runSyncPass()
+        #expect(try await f.repo.notes(journalId: journal.id).isEmpty)
+    }
+
+    @Test("Remote deletes beat both synced and stale-edited journals; no resurrection after heal")
+    func remoteDeleteWinsOverSyncedAndEditedJournals() async throws {
+        let f = try onlineFixture()
+        let uid = try #require(f.auth.userID)
         let synced = try await f.repo.startAnalysis(for: makeMatch(fixtureId: 1))
         let edited = try await f.repo.startAnalysis(for: makeMatch(fixtureId: 2))
         await f.repo.runSyncPass() // both synced
-        try await f.repo.updatePhase(.firstHalf, for: edited.id) // local edit again
+        try await f.repo.updatePhase(.firstHalf, for: edited.id) // stale local edit
 
-        // The edited row cannot push, so its remote tombstone is observed
-        // while the local edit is still unsynced.
         await f.gateway.setUpdateError(CloudGatewayError.transient("offline"))
         await f.gateway.setFetchQueue(.journals, [
-            Self.remoteJournalPage(id: synced.id, userId: uid, deletedAt: "2026-01-05T00:00:00+00:00")
-                + Self.remoteJournalPage(id: edited.id, userId: uid, deletedAt: "2026-01-05T00:00:00+00:00"),
+            Self.remoteJournalPage(id: synced.id, userId: uid, deletedAt: "2026-01-05T09:00:00+00:00")
+                + Self.remoteJournalPage(id: edited.id, userId: uid, deletedAt: "2026-01-05T09:00:00+00:00"),
         ])
         await f.repo.runSyncPass()
 
-        var entries = try await f.repo.allEntries()
-        #expect(entries.count == 1)
-        #expect(entries.first?.journal.id == edited.id)
-        #expect(journalRecord(f.container, id: synced.id) == nil)
+        #expect(try await f.repo.allEntries().isEmpty)
+        // Rows are soft-deleted (kept on disk until the tombstone is settled).
+        let syncedRecord = try #require(journalRecord(f.container, id: synced.id))
+        #expect(syncedRecord.deletedAt != nil)
+        let editedRecord = try #require(journalRecord(f.container, id: edited.id))
+        #expect(editedRecord.deletedAt != nil)
+        #expect(editedRecord.syncState == .synced) // delete adopted, edit dropped
 
-        // Re-connecting re-pushes the edit and re-activates the remote row.
+        // Re-connecting must NOT re-push the stale edit or revive the row.
         await f.gateway.setUpdateError(nil)
-        f.clock.date = f.clock.date.addingTimeInterval(5)
+        f.clock.date = f.clock.date.addingTimeInterval(10)
         await f.repo.runSyncPass()
-        entries = try await f.repo.allEntries()
+        #expect(try await f.repo.allEntries().isEmpty)
+        let updates = await f.gateway.updateCalls.filter { $0.table == .journals }
+        #expect(updates.filter { $0.id == edited.id }.count <= 1) // only the failed attempt
+    }
+
+    @Test("Explicit restore is the only operation allowed to clear a remote tombstone")
+    func explicitRestoreClearsRemoteTombstone() async throws {
+        let f = try onlineFixture()
+        let uid = try #require(f.auth.userID)
+        let journal = try await f.repo.startAnalysis(for: makeMatch())
+        await f.repo.runSyncPass() // synced at revision 1
+
+        // Deleted on another device; our pull adopts the tombstone.
+        await f.gateway.simulateRemoteDelete(table: .journals, id: journal.id)
+        await f.gateway.setFetchQueue(.journals, [Self.remoteJournalPage(
+            id: journal.id, userId: uid,
+            version: "2026-01-05T09:00:00+00:00", revision: 2,
+            deletedAt: "2026-01-05T09:00:00+00:00"
+        )])
+        await f.repo.runSyncPass()
+        #expect(try await f.repo.allEntries().isEmpty)
+
+        // Ordinary edits cannot touch a tombstoned row at all: the row is
+        // invisible to write paths, so no update can clear the tombstone.
+        await #expect(throws: JournalRepositoryError.journalNotFound(journal.id)) {
+            try await f.repo.updatePhase(.firstHalf, for: journal.id)
+        }
+        #expect(try await f.repo.allEntries().isEmpty)
+
+        // The explicit restore does: deleted_at goes null remotely, row visible.
+        try await f.repo.restoreJournal(id: journal.id)
+        await f.repo.runSyncPass()
+        let restoreCall = try #require(await f.gateway.updateCalls.filter { $0.table == .journals }.last)
+        #expect(restoreCall.values["deletedAt"] == .null)
+        let stored = try #require(await f.gateway.storedRow(.journals, id: journal.id))
+        #expect(!stored.isDeleted)
+        let entries = try await f.repo.allEntries()
         #expect(entries.count == 1)
-        let record = try #require(journalRecord(f.container, id: edited.id))
+        let record = try #require(journalRecord(f.container, id: journal.id))
+        #expect(record.deletedAt == nil)
+        #expect(record.pendingReactivation == false)
         #expect(record.syncState == .synced)
     }
 
+    @Test("Restoring a note the remote still holds deleted brings it back on both sides")
+    func restoreNoteClearsRemoteTombstone() async throws {
+        let f = try onlineFixture()
+        let uid = try #require(f.auth.userID)
+        let journal = try await f.repo.startAnalysis(for: makeMatch())
+        let note = MatchNote(journalId: journal.id, minute: 44, category: .general, content: "Corner routine")
+        try await f.repo.addNote(note)
+        await f.repo.runSyncPass()
+
+        await f.gateway.simulateRemoteDelete(table: .notes, id: note.id)
+        await f.gateway.setFetchQueue(.notes, [Self.remoteNotePage(
+            id: note.id, journalId: journal.id, userId: uid,
+            version: "2026-01-05T09:00:00+00:00", revision: 2,
+            deletedAt: "2026-01-05T09:00:00+00:00"
+        )])
+        await f.repo.runSyncPass()
+        #expect(try await f.repo.notes(journalId: journal.id).isEmpty)
+
+        try await f.repo.restoreNote(id: note.id)
+        await f.repo.runSyncPass()
+
+        let stored = try #require(await f.gateway.storedRow(.notes, id: note.id))
+        #expect(!stored.isDeleted)
+        let notes = try await f.repo.notes(journalId: journal.id)
+        #expect(notes.count == 1)
+        #expect(notes.first?.content == "Corner routine")
+    }
+
+    // MARK: Field serialization (added_time / formation)
+
+    @Test("added_time and the formation column survive the full push round trip")
+    func addedTimeAndFormationPushSerialization() async throws {
+        let f = try onlineFixture()
+        let journal = try await f.repo.startAnalysis(for: makeMatch())
+        // 45+3 note, 90+5 snapshot with a 4-3-3 label, plain snapshot without.
+        let note = MatchNote(
+            journalId: journal.id, minute: 45, addedTime: 3, category: .pressing, content: "Stoppage press"
+        )
+        try await f.repo.addNote(note)
+        let board = SnapshotPayload(
+            formationLabel: "4-3-3", players: [], annotations: []
+        )
+        let snapshot = TacticalSnapshot(
+            journalId: journal.id, teamSide: .home, minute: 90, addedTime: 5,
+            phase: .inPossession, payload: board, note: "Build-up shape"
+        )
+        try await f.repo.addSnapshot(snapshot)
+        let plain = TacticalSnapshot(
+            journalId: journal.id, teamSide: .away, minute: nil, phase: .outOfPossession,
+            payload: SnapshotPayload(formationLabel: nil, players: [], annotations: [])
+        )
+        try await f.repo.addSnapshot(plain)
+        await f.repo.runSyncPass()
+
+        let noteInsert = try #require(await f.gateway.insertCalls.first { $0.table == .notes })
+        #expect(noteInsert.values["minute"] == .number(45))
+        #expect(noteInsert.values["addedTime"] == .number(3))
+
+        let snapshotInserts = await f.gateway.insertCalls.filter { $0.table == .snapshots }
+        let withFormation = try #require(snapshotInserts.first { $0.id == snapshot.id })
+        #expect(withFormation.values["addedTime"] == .number(5))
+        #expect(withFormation.values["formation"] == .string("4-3-3")) // column mirrors payload label
+        let withoutFormation = try #require(snapshotInserts.first { $0.id == plain.id })
+        #expect(withoutFormation.values["formation"] == .null)
+        #expect(withoutFormation.values["addedTime"] == .null) // minute is nil too
+
+        // And the stored remote rows carry the same values.
+        let storedNote = try #require(await f.gateway.storedRow(.notes, id: note.id))
+        #expect(storedNote.values["addedTime"] == .number(3))
+        let storedSnapshot = try #require(await f.gateway.storedRow(.snapshots, id: snapshot.id))
+        #expect(storedSnapshot.values["formation"] == .string("4-3-3"))
+    }
+
+    @Test("Pulled added_time and formation land in local records; minute labels read 45+3 / 90+5")
+    func addedTimeAndFormationPullSerialization() async throws {
+        let f = try onlineFixture()
+        let uid = try #require(f.auth.userID)
+        let journalId = UUID()
+        await f.gateway.setFetchQueue(.journals, [Self.remoteJournalPage(id: journalId, userId: uid)])
+        await f.gateway.setFetchQueue(.notes, [Self.remoteNotePage(
+            id: UUID(), journalId: journalId, userId: uid, minute: 45, addedTime: 3
+        )])
+        await f.gateway.setFetchQueue(.snapshots, [Self.remoteSnapshotPage(
+            id: UUID(), journalId: journalId, userId: uid, minute: 90, addedTime: 5, formation: "3-5-2"
+        )])
+        await f.repo.runSyncPass()
+
+        let notes = try await f.repo.notes(journalId: journalId)
+        let pulledNote = try #require(notes.first)
+        #expect(pulledNote.minute == 45)
+        #expect(pulledNote.addedTime == 3)
+        #expect(pulledNote.timeLabel == "45+3")
+
+        let snapshots = try await f.repo.snapshots(journalId: journalId)
+        let pulledSnapshot = try #require(snapshots.first)
+        #expect(pulledSnapshot.addedTime == 5)
+        #expect(pulledSnapshot.timeLabel == "90+5")
+        #expect(pulledSnapshot.payload.formationLabel == "3-5-2")
+    }
+
+    @Test("Match clock labels stoppage minutes as football does")
+    func matchClockLabels() {
+        #expect(MatchClock.label(minute: 67, addedTime: nil) == "67")
+        #expect(MatchClock.label(minute: 45, addedTime: 3) == "45+3")
+        #expect(MatchClock.label(minute: 90, addedTime: 5) == "90+5")
+        #expect(MatchClock.label(minute: 30, addedTime: 0) == "30")
+        #expect(MatchClock.label(minute: nil, addedTime: 3) == nil)
+    }
+
+    // MARK: Sync lifecycle through the composition root
+
+    @Test("AppEnvironment starts the sync loop for a configured engine and stays inert without one")
+    @MainActor func syncLoopStartsThroughAppEnvironment() async throws {
+        let f = try makeFixture()
+
+        // Configured engine: the lifecycle is exposed and startSyncLoop runs it.
+        let environment = AppEnvironment(
+            modelContainer: f.container,
+            journalRepository: f.repo,
+            sessionStore: SessionStore(config: nil)
+        )
+        let lifecycle = try #require(environment.syncLifecycle)
+        #expect(lifecycle.isSyncLoopStarted == false)
+        environment.startSyncLoop()
+        #expect(lifecycle.isSyncLoopStarted == true)
+        #expect(f.repo.isSyncLoopStarted == true)
+
+        // Local-only build: no engine, nothing silently pretends to sync.
+        let localOnly = AppEnvironment(
+            modelContainer: f.container,
+            journalRepository: LocalJournalRepository(container: f.container),
+            sessionStore: SessionStore(config: nil)
+        )
+        #expect(localOnly.syncLifecycle == nil)
+        localOnly.startSyncLoop() // must not crash, must be a visible no-op
+        await localOnly.refreshFromCloud()
+    }
+
+    // MARK: Per-table compound cursors
+
     @Test("Per-table compound cursors page through results and persist between passes")
     func compoundCursors() async throws {
-        let f = try makeFixture()
-        f.auth.ready = true
-        let uid = UUID()
-        f.auth.userID = uid
+        let f = try onlineFixture()
+        let uid = try #require(f.auth.userID)
 
         var page1: [CloudRow] = []
         for index in 0..<200 {
@@ -590,13 +952,15 @@ struct SyncingJournalRepositoryTests {
         fixtureId: Int = 555,
         phase: String = "pre_match",
         version: String = "2026-01-04T10:00:00+00:00",
+        revision: Int = 3,
         deletedAt: String? = nil
     ) -> [CloudRow] {
         [CloudRow(
-                table: .journals,
+            table: .journals,
             id: id,
             version: version,
             versionDate: serverDate(version),
+            revision: revision,
             deletedAt: deletedAt,
             values: [
                 "id": .string(id.uuidString),
@@ -615,31 +979,88 @@ struct SyncingJournalRepositoryTests {
                 ]),
                 "createdAt": .string("2026-01-03T09:00:00+00:00"),
                 "updatedAt": .string(version),
+                "revision": .number(Double(revision)),
                 "deletedAt": deletedAt.map { .string($0) } ?? .null,
             ]
         )]
     }
 
-    private static func remoteNotePage(id: UUID, journalId: UUID, userId: UUID) -> [CloudRow] {
+    private static func remoteNotePage(
+        id: UUID,
+        journalId: UUID,
+        userId: UUID,
+        minute: Int = 67,
+        addedTime: Int? = nil,
+        content: String = "Away presses in build-up",
+        version: String = "2026-01-04T10:30:00+00:00",
+        revision: Int = 2,
+        deletedAt: String? = nil
+    ) -> [CloudRow] {
         [CloudRow(
             table: .notes,
             id: id,
-            version: "2026-01-04T10:30:00+00:00",
-            versionDate: serverDate("2026-01-04T10:30:00+00:00"),
-            deletedAt: nil,
+            version: version,
+            versionDate: serverDate(version),
+            revision: revision,
+            deletedAt: deletedAt,
             values: [
                 "id": .string(id.uuidString),
                 "journalId": .string(journalId.uuidString),
                 "userId": .string(userId.uuidString),
-                "minute": .number(67),
+                "minute": .number(Double(minute)),
+                "addedTime": addedTime.map { .number(Double($0)) } ?? .null,
                 "category": .string("pressing"),
                 "tags": .array([.string("high_press")]),
                 "teamSide": .string("away"),
                 "playerRef": .null,
-                "content": .string("Away presses in build-up"),
+                "content": .string(content),
                 "createdAt": .string("2026-01-04T10:30:00+00:00"),
-                "updatedAt": .string("2026-01-04T10:30:00+00:00"),
-                "deletedAt": .null,
+                "updatedAt": .string(version),
+                "revision": .number(Double(revision)),
+                "deletedAt": deletedAt.map { .string($0) } ?? .null,
+            ]
+        )]
+    }
+
+    private static func remoteSnapshotPage(
+        id: UUID,
+        journalId: UUID,
+        userId: UUID,
+        minute: Int = 90,
+        addedTime: Int? = nil,
+        formation: String? = "4-3-3",
+        version: String = "2026-01-04T11:00:00+00:00",
+        revision: Int = 4,
+        deletedAt: String? = nil
+    ) -> [CloudRow] {
+        var payload: [String: JSONValue] = [
+            "schemaVersion": .number(1),
+            "players": .array([]),
+            "annotations": .array([]),
+        ]
+        payload["formationLabel"] = formation.map { .string($0) } ?? .null
+        return [CloudRow(
+            table: .snapshots,
+            id: id,
+            version: version,
+            versionDate: serverDate(version),
+            revision: revision,
+            deletedAt: deletedAt,
+            values: [
+                "id": .string(id.uuidString),
+                "journalId": .string(journalId.uuidString),
+                "userId": .string(userId.uuidString),
+                "teamSide": .string("home"),
+                "minute": .number(Double(minute)),
+                "addedTime": addedTime.map { .number(Double($0)) } ?? .null,
+                "gamePhase": .string("in_possession"),
+                "formation": formation.map { .string($0) } ?? .null,
+                "payload": .object(payload),
+                "description": .string("Pulled shape"),
+                "createdAt": .string("2026-01-04T11:00:00+00:00"),
+                "updatedAt": .string(version),
+                "revision": .number(Double(revision)),
+                "deletedAt": deletedAt.map { .string($0) } ?? .null,
             ]
         )]
     }
@@ -650,6 +1071,5 @@ struct SyncingJournalRepositoryTests {
 extension FakeGateway {
     func setInsertError(_ error: (any Error)?) { insertError = error }
     func setUpdateError(_ error: (any Error)?) { updateError = error }
-    func setNextUpdateResult(_ result: CloudMutationResult?) { nextUpdateResult = result }
     func setFetchQueue(_ table: CloudTable, _ pages: [[CloudRow]]) { fetchQueues[table] = pages }
 }

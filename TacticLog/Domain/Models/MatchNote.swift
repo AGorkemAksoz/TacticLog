@@ -69,6 +69,9 @@ struct MatchNote: Identifiable, Hashable {
     let id: UUID
     let journalId: UUID
     let minute: Int?
+    /// Stoppage/extra minutes so an entry can represent 45+3 / 90+5.
+    /// Only meaningful together with `minute`.
+    let addedTime: Int?
     let category: ObservationCategory
     let additionalTags: [ObservationTag]
     let teamRef: ObservedTeam
@@ -80,6 +83,7 @@ struct MatchNote: Identifiable, Hashable {
         id: UUID = UUID(),
         journalId: UUID,
         minute: Int?,
+        addedTime: Int? = nil,
         category: ObservationCategory,
         additionalTags: [ObservationTag] = [],
         teamRef: ObservedTeam = .both,
@@ -90,6 +94,7 @@ struct MatchNote: Identifiable, Hashable {
         self.id = id
         self.journalId = journalId
         self.minute = minute
+        self.addedTime = minute == nil ? nil : addedTime
         self.category = category
         self.additionalTags = additionalTags
         self.teamRef = teamRef

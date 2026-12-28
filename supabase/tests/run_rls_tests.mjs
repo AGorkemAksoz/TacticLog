@@ -140,7 +140,7 @@ for (const f of migrations) {
 
 console.log("\n--- rls_isolation.sql ---");
 let suiteError = null;
-const suites = ["rls_isolation.sql", "provider_infra.sql"];
+const suites = ["rls_isolation.sql", "provider_infra.sql", "sync_revisions.sql"];
 for (const suite of suites) {
   try {
     await runFile(db, `tests/database/${suite}`, join(root, "tests/database", suite));

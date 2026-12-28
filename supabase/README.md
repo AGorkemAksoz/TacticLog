@@ -10,13 +10,16 @@ supabase/
 ├── migrations/
 │   ├── 20261228120000_initial_schema.sql      tables, constraints, composite-FK ownership, sync indexes
 │   ├── 20261228120100_triggers_and_counters.sql  updated_at triggers, journal counters, sync views
-│   └── 20261228120200_row_level_security.sql  per-user RLS policies + grants
+│   ├── 20261228120200_row_level_security.sql  per-user RLS policies + grants
+│   └── 20261228140000_sync_revisions.sql      server-maintained revision tokens for optimistic concurrency
 └── tests/
     ├── package.json                  PGlite harness (no Docker needed)
-    ├── run_rls_tests.mjs             applies migrations + suite on real PostgreSQL (WASM)
+    ├── run_rls_tests.mjs             applies migrations + suites on real PostgreSQL (WASM)
     └── database/
         ├── bootstrap_local_auth.sql  local emulation of auth.users / auth.uid() / roles
-        └── rls_isolation.sql         30-assertion integration suite
+        ├── rls_isolation.sql         RLS + ownership integration suite
+        ├── provider_infra.sql        cache/quota RPC suite
+        └── sync_revisions.sql        revision-token and serialization assertions
 ```
 
 ## Design rules encoded in the schema
@@ -48,9 +51,9 @@ npm test
 ```
 
 The harness boots PGlite (real PostgreSQL compiled to WASM), applies the
-bootstrap + all migrations, and runs `rls_isolation.sql` followed by
-`provider_infra.sql`, which impersonates two users through
-`request.jwt.claims` + `set role authenticated` and asserts:
+bootstrap + all migrations, and runs `rls_isolation.sql`,
+`provider_infra.sql` and `sync_revisions.sql`, which impersonate users
+through `request.jwt.claims` + `set role authenticated` and assert:
 
 - full own-row CRUD for an anonymous user;
 - cross-user isolation on select/update/delete and RLS `WITH CHECK` rejects;
@@ -59,6 +62,11 @@ bootstrap + all migrations, and runs `rls_isolation.sql` followed by
 - CHECK constraints (added_time range, allowed tags, payload shape, content);
 - trigger-maintained counters and soft-delete tombstones;
 - server-clock overwrite of `updated_at`;
+- server-maintained `revision` tokens: start at 1, bump on every update
+  (including tombstone writes and restores), client values are always
+  overwritten, and guarded updates accept only the seen revision;
+- `added_time` / `formation` column writes and revision exposure on the
+  sync pull views;
 - compound `(updated_at, id)` cursor completeness for same-timestamp rows;
 - anonymous→email link preserving ownership;
 - hard-delete cascade and service-role visibility.
@@ -197,40 +205,67 @@ Supabase synchronization behind it.
 4. **Push (parent-before-child).** `match_journals` first, then
    notes/snapshots/reviews whose journal is confirmed `synced` (the
    composite FK target). New rows use idempotent client-UUID inserts (a
-   `23505` unique violation falls back to an unconditional update, so a
-   lost response is harmless). Updates are guarded by
-   `eq(updated_at, baseVersion)` — the exact server `updated_at` text of
-   the last accepted version, stored verbatim (never re-serialized).
+   `23505` unique violation is *not* blindly re-sent: the current remote
+   row is fetched and the conflict resolved by policy, so a lost response
+   is harmless). Updates are guarded by `eq(revision, baseRevision)` —
+   the server-maintained integer revision of the last accepted version
+   (see `migrations/20261228140000_sync_revisions.sql`), stored verbatim.
    Transient failures back off exponentially (2s → 10min cap,
    `nextRetryAt`); unauthorized keeps the row queued without burning
    attempts; permanent errors mark the row `failed` with the reason.
-   Pushes always send `deleted_at = null`, re-activating a remotely
-   tombstoned row when the same user edited it offline.
+   Deletion state travels only via explicit operations: a queued delete
+   pushes its tombstone timestamp, an explicit restore pushes
+   `deleted_at = null`, and an ordinary update omits `deleted_at`
+   entirely — so a stale edit can never clear a remote tombstone.
 5. **Pull.** Per-table compound keyset cursors
    `(updated_at, id) > (cursor)` via the PostgREST composition
    `updated_at.gt.V, and(updated_at.eq.V, id.gt.UUID)`; pages of 200,
    cursors persisted in SwiftData (`SyncCursorRecord`) so relaunches
-   resume exactly. Soft-deletes come down as tombstones.
+   resume exactly. Soft-deletes come down as tombstones and are applied
+   locally (rows are hidden, not destroyed).
 
 ### Conflict strategy
 
-* **Version source.** The server trigger owns `updated_at`; it is the
-  only version token. Client `updatedAt` (last local edit) is used solely
-  for last-write-wins comparison, never as a version.
-* **Detection.** A guarded update matching 0 rows probes existence:
-  row exists at another version → *version conflict* (concurrent edit);
-  row absent → re-insert. Conflicts are never silently overwritten: the
-  row is re-queued and re-pushed unguarded, resolving content by
-  last-write-wins on edit timestamps (the loser converges because it
-  re-pulls the winning version afterwards).
-* **Pull policy.** Remote tombstone + unsynced local edit → keep local
-  (push re-activates). Local unsynced edit + remote change → newer edit
-  wins (LWW); the newer-local case leaves the row queued. Synced rows
-  simply adopt newer remote versions and record the new token. Children
-  whose parent journal is absent locally are skipped (no stub rows).
+* **Version source.** Every sync table carries a trigger-maintained
+  `revision` (1 on insert, `old + 1` on every update, never client-
+  forgeable). Guarded updates replay the revision the client last saw;
+  any mismatch is a *detected* concurrent edit. `updated_at` remains the
+  pull keyset cursor; the client's `updatedAt` (last local edit) is used
+  solely for last-write-wins comparison and is clock-skew sensitive —
+  that skew is confined to the one documented LWW comparison below and
+  can never force an overwrite through the revision guard.
+* **Push conflicts.** A rejected update never re-sends blind. The engine
+  fetches the current remote row and applies a documented policy:
+  remote row absent → re-insert; remote tombstoned and this is not an
+  explicit restore → **the delete wins** (the tombstone is adopted
+  locally, the stale edit is dropped, `lastSyncError =
+  remote_delete_wins` — a stale pending update can never resurrect a
+  deleted row); remote tombstoned + queued explicit restore → retry
+  guarded on the fresh revision with `deleted_at = null` (restoring is
+  the *only* operation that clears a tombstone); both rows live → retry
+  once, still revision-guarded, on the remote's current revision, so
+  whole-row last-write-wins is decided by server arrival order
+  (`lastSyncError = version_conflict_local_wins`). If that retry races
+  again the row re-queues with the newest known tokens. There is no
+  unguarded update path anywhere in the engine.
+* **Pull policy.** Remote tombstone → the delete wins, even over an
+  unsynced local edit (which converges through the same push-side
+  policy); a queued explicit restore is the only exception. Local delete
+  still queued → remote content never overwrites it (deletes beat edits
+  in the MVP). Local unsynced edit + remote change → newer edit wins by
+  comparing the local edit time against the remote server version (the
+  documented clock-skew-sensitive comparison); a newer local edit stays
+  queued and lands through the guarded push. Synced rows adopt newer
+  remote versions and record both new tokens. Children whose parent
+  journal is absent locally are skipped (no stub rows).
+* **Restore semantics.** Tombstones are soft locally too: deleted rows
+  stay on disk, hidden from queries, until their tombstone is confirmed.
+  `deleteJournal/Note/Snapshot` and `restoreJournal/Note/Snapshot` are
+  explicit repository operations; `markLocalEdit` never touches deletion
+  state, and journals never cascade deletes to their children.
 * **MVP scope.** Single-user multi-device only. No per-field merging
   (whole-row LWW), no attachment/blob sync, no cross-device realtime
-  push (pull-on-trigger only). Failed-conflict rows surface via
+  push (pull-on-trigger only). Conflict outcomes surface via
   `lastSyncError` for a later UI (M3+).
 
 ### Status

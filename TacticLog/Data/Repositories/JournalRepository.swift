@@ -35,6 +35,19 @@ protocol JournalRepository: Sendable {
     /// Reopen a completed analysis for editing; completed analyses stay editable.
     func reopen(journalId: UUID) async throws
 
+    /// Soft-deletes. The row is hidden locally and its tombstone is pushed;
+    /// cloud children of a deleted journal stay intact — deleting a journal
+    /// never cascades deletions to notes/snapshots.
+    func deleteJournal(id: UUID) async throws
+    func deleteNote(id: UUID) async throws
+    func deleteSnapshot(id: UUID) async throws
+
+    /// Explicit restores. Clearing a tombstone is only ever done through
+    /// these calls — an ordinary edit can never resurrect a deleted row.
+    func restoreJournal(id: UUID) async throws
+    func restoreNote(id: UUID) async throws
+    func restoreSnapshot(id: UUID) async throws
+
     /// All journal entries, newest update first.
     func allEntries() async throws -> [JournalEntry]
     func notes(journalId: UUID) async throws -> [MatchNote]

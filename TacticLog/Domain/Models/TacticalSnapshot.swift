@@ -118,6 +118,8 @@ struct TacticalSnapshot: Identifiable, Hashable {
     let journalId: UUID
     let teamSide: TeamSide
     let minute: Int?
+    /// Stoppage/extra minutes so a snapshot can represent 45+3 / 90+5.
+    let addedTime: Int?
     let phase: GamePhase
     let payload: SnapshotPayload
     let note: String?
@@ -128,6 +130,7 @@ struct TacticalSnapshot: Identifiable, Hashable {
         journalId: UUID,
         teamSide: TeamSide,
         minute: Int?,
+        addedTime: Int? = nil,
         phase: GamePhase,
         payload: SnapshotPayload,
         note: String? = nil,
@@ -137,9 +140,29 @@ struct TacticalSnapshot: Identifiable, Hashable {
         self.journalId = journalId
         self.teamSide = teamSide
         self.minute = minute
+        self.addedTime = minute == nil ? nil : addedTime
         self.phase = phase
         self.payload = payload
         self.note = note
         self.createdAt = createdAt
     }
+}
+
+/// Clock labels shared by notes and snapshots: renders stoppage time the
+/// way football minutes are written (`45+3`), plain minutes unchanged.
+enum MatchClock {
+    static func label(minute: Int?, addedTime: Int?) -> String? {
+        guard let minute else { return nil }
+        if let addedTime, addedTime > 0 { return "\(minute)+\(addedTime)" }
+        return "\(minute)"
+    }
+}
+
+extension MatchNote {
+    /// `"67"`, `"45+3"`, or `nil` when unanchored.
+    var timeLabel: String? { MatchClock.label(minute: minute, addedTime: addedTime) }
+}
+
+extension TacticalSnapshot {
+    var timeLabel: String? { MatchClock.label(minute: minute, addedTime: addedTime) }
 }

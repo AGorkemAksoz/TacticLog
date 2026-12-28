@@ -25,11 +25,22 @@ protocol SyncStatusStorable: AnyObject {
     var syncStateRaw: String { get set }
     var syncAttempts: Int { get set }
     var lastSyncError: String? { get set }
+    /// Exact server `updated_at` text of the version the cloud last
+    /// accepted (pull idempotence bookkeeping).
     var baseVersion: String? { get set }
+    /// Server `revision` of that same version — the optimistic-concurrency
+    /// token every guarded update is replayed with. Never client-supplied.
+    var baseRevision: Int? { get set }
     var nextRetryAt: Date? { get set }
     /// Timestamp of the last local edit; the client-side "last write" used
     /// for last-write-wins comparisons.
     var updatedAt: Date { get set }
+    /// Soft-delete tombstone. Set by an explicit delete; the row stays on
+    /// disk (hidden from queries) until its tombstone is pushed.
+    var deletedAt: Date? { get set }
+    /// An explicit restore happened while the row is still queued: the next
+    /// push may clear a remote tombstone. Ordinary updates never do.
+    var pendingReactivation: Bool { get set }
 }
 
 extension SyncStatusStorable {
@@ -42,6 +53,8 @@ extension SyncStatusStorable {
     var needsPush: Bool { syncState == .pending || syncState == .failed }
 
     /// Marks a fresh local edit; the row re-enters the push queue.
+    /// Never touches `deletedAt` / `pendingReactivation` — deletion state
+    /// changes only through explicit delete/restore operations.
     func markLocalEdit(at date: Date = .now) {
         updatedAt = date
         syncState = .pending
@@ -60,14 +73,18 @@ extension SyncStatusStorable {
         nextRetryAt = date.addingTimeInterval(delay)
     }
 
-    /// `serverVersion` is the exact `updated_at` text returned by PostgREST;
-    /// stored verbatim and replayed as the optimistic-concurrency filter.
-    func recordSyncSuccess(serverVersion: String) {
+    /// `serverVersion`/`serverRevision` are the exact tokens returned by
+    /// PostgREST for the accepted version. The revision is replayed as the
+    /// optimistic-concurrency guard on the next update; a successful push
+    /// always ends any pending reactivation.
+    func recordSyncSuccess(serverVersion: String, serverRevision: Int?) {
         syncState = .synced
         syncAttempts = 0
         lastSyncError = nil
         nextRetryAt = nil
         baseVersion = serverVersion
+        baseRevision = serverRevision
+        pendingReactivation = false
     }
 
     func pushBlocked(until date: Date = .now) -> Bool {

@@ -36,34 +36,44 @@ final class AppEnvironment {
             self.matchProvider = MockMatchProvider()
         }
         self.modelContainer = modelContainer
+        let repository: any JournalRepository
         if let journalRepository {
-            self.journalRepository = journalRepository
+            repository = journalRepository
         } else if sessions.supabase != nil {
             // Cloud credentials present: local-first writes with Supabase
             // synchronization behind the same repository interface.
             let local = LocalJournalRepository(container: modelContainer)
-            self.journalRepository = SyncingJournalRepository(
+            repository = SyncingJournalRepository(
                 local: local,
                 gateway: SupabaseCloudGateway(client: sessions.supabase!),
                 auth: sessions,
                 container: modelContainer
             )
         } else {
-            self.journalRepository = LocalJournalRepository(container: modelContainer)
+            repository = LocalJournalRepository(container: modelContainer)
         }
+        self.journalRepository = repository
+        // Whatever engine got selected, its lifecycle is exposed explicitly;
+        // local-only repositories yield nil and nothing pretends to sync.
+        self.syncLifecycle = repository as? any SyncLifecycle
     }
 
+    /// The cloud sync engine when one is configured (`nil` in local-only
+    /// builds). Explicit lifecycle surface — no protocol-extension no-ops,
+    /// so a configured engine can never silently fail to start.
+    let syncLifecycle: (any SyncLifecycle)?
+
     /// Starts auth/foreground/connectivity-triggered background syncing and
-    /// runs the first pass. Call once from the root scene.
+    /// runs the first pass. Call once from the root scene. With no engine
+    /// configured this is an explicit local-only build — never a silent
+    /// protocol-extension default hiding a missing implementation.
     func startSyncLoop() {
-        // Cast required: these are concrete members, protocol-extension
-        // defaults would statically bind to the no-op otherwise.
-        (journalRepository as? SyncingJournalRepository)?.startSyncLoop()
+        syncLifecycle?.startSyncLoop()
     }
 
     /// Explicit pull+push (pull-to-refresh, debug actions).
     func refreshFromCloud() async {
-        await (journalRepository as? SyncingJournalRepository)?.refreshFromCloud()
+        await syncLifecycle?.refreshFromCloud()
     }
 
     /// Persistent store with an in-memory fallback so previews and test
