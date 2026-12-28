@@ -9,9 +9,11 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { generateKeyPairSync, sign as nodeSign } from "node:crypto";
 
 import { handleFootballRequest } from "../_shared/handler.ts";
 import { validateOperation } from "../_shared/operations.ts";
+import { parseJwks, keySourceFromEnv, verifySessionJwt } from "../_shared/jwt.ts";
 import type { FunctionConfig, FunctionDeps, KVStore, RateLimiter } from "../_shared/types.ts";
 
 // ---------------------------------------------------------------------------
@@ -109,11 +111,12 @@ const JWT_SECRET = "test-jwt-secret-not-a-real-one";
 async function makeToken(
   overrides: { uid?: string; role?: string; expSecondsFromNow?: number; isAnonymous?: boolean } = {},
   secret: string = JWT_SECRET,
+  headerExtra: Record<string, string> = {},
 ): Promise<string> {
   const b64 = (bytes: Uint8Array) =>
     btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   const encode = (obj: unknown) => b64(new TextEncoder().encode(JSON.stringify(obj)));
-  const header = encode({ alg: "HS256", typ: "JWT" });
+  const header = encode({ alg: "HS256", typ: "JWT", ...headerExtra });
   const payload = encode({
     sub: overrides.uid ?? "00000000-0000-4000-8000-00000000000a",
     role: overrides.role ?? "authenticated",
@@ -144,7 +147,7 @@ async function harness(
   const limiter = new MemoryRateLimiter(() => clock);
   const config: FunctionConfig = {
     providerApiKey: "SECRET-KEY-123",
-    jwtSecret: JWT_SECRET,
+    jwtKeys: { jwks: [], legacySecret: JWT_SECRET },
     userRateLimit: { calls: 30, windowSeconds: 60 },
     quotaGuardRemaining: 3,
     providerCooldownSeconds: 60,
@@ -256,6 +259,135 @@ test("anonymous authenticated session is accepted end to end", async () => {
   assert.equal(res.status, 200);
   const payload = await json(res);
   assert.equal(payload.data[0].league.id, 39);
+});
+
+// ---------------------------------------------------------------------------
+// 1b. JWT signing-key compatibility (asymmetric JWKS + legacy HS256)
+// ---------------------------------------------------------------------------
+
+const b64u = (bytes: Uint8Array) =>
+  btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const enc64 = (obj: unknown) => b64u(new TextEncoder().encode(JSON.stringify(obj)));
+
+/** DER ECDSA signature (node crypto) → fixed-width r‖s (JWT/Web Crypto). */
+function derToRs(der: Buffer): Uint8Array {
+  const offset = der[1]! >= 0x81 ? 3 : 2;
+  const rLen = der[offset + 1]!;
+  let r = der.subarray(offset + 2, offset + 2 + rLen);
+  const sAt = offset + 2 + rLen;
+  const sLen = der[sAt + 1]!;
+  let s = der.subarray(sAt + 2, sAt + 2 + sLen);
+  if (r[0] === 0) r = r.subarray(1);
+  if (s[0] === 0) s = s.subarray(1);
+  const out = new Uint8Array(64);
+  out.set(r, 32 - r.length);
+  out.set(s, 64 - s.length);
+  return out;
+}
+
+/** An EC P-256 pair mimicking one Supabase signing key: public JWK (as
+ *  published in SUPABASE_JWKS with a kid) plus a token signer. */
+function makeEs256Key(kid: string) {
+  const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const exported = publicKey.export({ format: "jwk" }) as { x: string; y: string };
+  const publicJwk = { kty: "EC", crv: "P-256", kid, x: exported.x, y: exported.y, use: "sig", alg: "ES256" };
+  const signToken = (claims: Record<string, unknown> = {}) => {
+    const header = enc64({ alg: "ES256", typ: "JWT", kid });
+    const payload = enc64({
+      sub: "00000000-0000-4000-8000-00000000000a",
+      role: "authenticated",
+      is_anonymous: true,
+      exp: Math.floor(clock / 1000) + 7 * 24 * 3600,
+      ...claims,
+    });
+    const sig = nodeSign("sha256", Buffer.from(`${header}.${payload}`), privateKey);
+    return `${header}.${payload}.${b64u(derToRs(sig))}`;
+  };
+  return { publicJwk, signToken };
+}
+
+test("ES256 session JWT verifies against the platform JWKS (no legacy secret)", async () => {
+  const key = makeEs256Key("77:abc123");
+  const h = await harness({ jwtKeys: { jwks: [key.publicJwk], legacySecret: undefined } });
+  h.provider.responses = [{ status: 200, body: h.provider.envelope(leaguesResponse) }];
+  const res = await h.invoke(body("leagues"), { token: key.signToken() });
+  assert.equal(res.status, 200);
+});
+
+test("ES256 token with an unknown kid is rejected", async () => {
+  const configured = makeEs256Key("77:abc123");
+  const signer = makeEs256Key("77:rotated-unknown"); // header.kid matches no configured key
+  const h = await harness({ jwtKeys: { jwks: [configured.publicJwk], legacySecret: undefined } });
+  const res = await h.invoke(body("leagues"), { token: signer.signToken() });
+  assert.equal(res.status, 401);
+});
+
+test("ES256 signature forged with a different key (same kid) is rejected", async () => {
+  const configured = makeEs256Key("kid-1");
+  const attacker = makeEs256Key("kid-1");
+  const h = await harness({ jwtKeys: { jwks: [configured.publicJwk], legacySecret: undefined } });
+  const res = await h.invoke(body("leagues"), { token: attacker.signToken() });
+  assert.equal(res.status, 401);
+});
+
+test("HS256 via oct JWK (kid) verifies without the legacy secret", async () => {
+  const secret = "oct-key-secret-value-123";
+  const jwk = { kty: "oct", kid: "legacy-1", k: b64u(new TextEncoder().encode(secret)), alg: "HS256" };
+  const h = await harness({ jwtKeys: { jwks: [jwk], legacySecret: undefined } });
+  h.provider.responses = [{ status: 200, body: h.provider.envelope(leaguesResponse) }];
+  const token = await makeToken({}, secret, { kid: "legacy-1" });
+  const res = await h.invoke(body("leagues"), { token });
+  assert.equal(res.status, 200);
+});
+
+test("legacy HS256 secret keeps working alongside an asymmetric JWKS", async () => {
+  const key = makeEs256Key("77:abc123");
+  const h = await harness({ jwtKeys: { jwks: [key.publicJwk], legacySecret: JWT_SECRET } });
+  h.provider.responses = [{ status: 200, body: h.provider.envelope(leaguesResponse) }];
+  // Default harness token is legacy HS256 without a kid.
+  const resLegacy = await h.invoke(body("leagues"));
+  assert.equal(resLegacy.status, 200);
+  const resAsym = await h.invoke(body("leagues"), { token: key.signToken() });
+  assert.equal(resAsym.status, 200);
+});
+
+test("no configured signing keys rejects every token", async () => {
+  const h = await harness({ jwtKeys: { jwks: [] } });
+  const res = await h.invoke(body("leagues"));
+  assert.equal(res.status, 401);
+});
+
+test("alg none and unsupported algorithms are rejected", async () => {
+  const header = enc64({ alg: "none", typ: "JWT" });
+  const payload = enc64({
+    sub: "u1", role: "authenticated",
+    exp: Math.floor(clock / 1000) + 3600,
+  });
+  const keys = { jwks: [], legacySecret: JWT_SECRET };
+  assert.equal(await verifySessionJwt(`${header}.${payload}.`, keys, clock), null);
+  const hsHeader = enc64({ alg: "RS256", typ: "JWT" });
+  assert.equal(await verifySessionJwt(`${hsHeader}.${payload}.c2ln`, keys, clock), null);
+});
+
+test("parseJwks accepts arrays, JWKS objects and survives garbage", () => {
+  assert.deepEqual(parseJwks('[{"kty":"EC","kid":"a"}]'), [{ kty: "EC", kid: "a" }]);
+  assert.deepEqual(parseJwks('{"keys":[{"kty":"oct","kid":"b"}]}'), [{ kty: "oct", kid: "b" }]);
+  assert.deepEqual(parseJwks("not json"), []);
+  assert.deepEqual(parseJwks('{"nope":1}'), []);
+  assert.deepEqual(parseJwks('["string", {"kty":"EC"}]'), [{ kty: "EC" }]);
+  assert.deepEqual(parseJwks(undefined), []);
+});
+
+test("keySourceFromEnv wires SUPABASE_JWKS and the optional legacy secret", () => {
+  const env = (vars: Record<string, string>) => ({ get: (name: string) => vars[name] });
+  const both = keySourceFromEnv(env({ SUPABASE_JWKS: '[{"kty":"EC","kid":"k"}]', SUPABASE_JWT_SECRET: "s3cr3t" }));
+  assert.equal(both.jwks.length, 1);
+  assert.equal(both.legacySecret, "s3cr3t");
+  const asymOnly = keySourceFromEnv(env({ SUPABASE_JWKS: '[{"kty":"EC","kid":"k"}]' }));
+  assert.equal(asymOnly.legacySecret, undefined);
+  const empty = keySourceFromEnv(env({}));
+  assert.equal(empty.jwks.length, 0);
+  assert.equal(empty.legacySecret, undefined);
 });
 
 // ---------------------------------------------------------------------------

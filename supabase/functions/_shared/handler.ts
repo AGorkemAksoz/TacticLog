@@ -101,7 +101,7 @@ async function route(
   if (token.length === 0) {
     return errorResponse("unauthorized", "missing Supabase session token", ERROR_STATUS.unauthorized, false);
   }
-  const claims = await verifySessionJwt(token, config.jwtSecret, now());
+  const claims = await verifySessionJwt(token, config.jwtKeys, now(), log);
   if (claims === null) {
     return errorResponse("unauthorized", "invalid or expired session token", ERROR_STATUS.unauthorized, false);
   }

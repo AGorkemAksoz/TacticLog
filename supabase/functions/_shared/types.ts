@@ -4,6 +4,8 @@
 // code that runs on Deno is the code exercised by `node --test`. Deno-only
 // wiring (Deno.serve, service-role Supabase client) lives in football/index.ts.
 
+import type { JwtKeySource } from "./jwt.ts";
+
 /** Normalized error codes returned to clients. */
 export type TacticLogErrorCode =
   | "unauthorized" // missing/invalid/expired Supabase session token
@@ -51,8 +53,9 @@ export interface RateLimiter {
 export interface FunctionConfig {
   /** API-FOOTBALL key. Never leaves the function boundary. */
   providerApiKey: string;
-  /** Supabase project JWT secret used to verify caller sessions. */
-  jwtSecret: string;
+  /** Session-JWT key material: platform JWKS (asymmetric ES256, the current
+   *  default) and/or the optional legacy HS256 project secret. */
+  jwtKeys: JwtKeySource;
   /** Per-user call budget. */
   userRateLimit: { calls: number; windowSeconds: number };
   /** Refuse fresh provider calls below this remaining-daily-quota level. */

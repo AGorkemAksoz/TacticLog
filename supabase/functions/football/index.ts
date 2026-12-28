@@ -3,8 +3,11 @@
 // Deploy name: `football` (POST /football with {operation, params}).
 // Secrets (set with `supabase secrets set`, never in the client):
 //   API_FOOTBALL_KEY   API-Football v3 key
-// Standard managed Supabase secret used for session verification:
-//   SUPABASE_JWT_SECRET
+// Managed by the platform automatically:
+//   SUPABASE_JWKS          JWT signing keys (asymmetric ES256, current default)
+//   SUPABASE_JWT_SECRET    legacy HS256 secret (only on legacy projects)
+// Platform-level JWT verification (verify_jwt = true) stays enabled; the
+// function re-verifies sessions itself as defense in depth.
 //
 // Cache and rate limiting are stored in Postgres (provider_cache table +
 // rate_limit_consume RPC, see migrations), so they are shared across all
@@ -14,6 +17,7 @@
 // deno-lint-ignore-file no-explicit-any
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { handleFootballRequest } from "../_shared/handler.ts";
+import { keySourceFromEnv } from "../_shared/jwt.ts";
 import type { FunctionConfig, FunctionDeps, KVStore, RateLimiter } from "../_shared/types.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
@@ -94,7 +98,7 @@ const intEnv = (name: string, fallback: number): number => {
 
 const config: FunctionConfig = {
   providerApiKey: Deno.env.get("API_FOOTBALL_KEY") ?? "",
-  jwtSecret: Deno.env.get("SUPABASE_JWT_SECRET") ?? "",
+  jwtKeys: keySourceFromEnv(Deno.env),
   userRateLimit: { calls: intEnv("USER_RATE_LIMIT_CALLS", 30), windowSeconds: intEnv("USER_RATE_LIMIT_WINDOW", 60) },
   quotaGuardRemaining: intEnv("QUOTA_GUARD_REMAINING", 3),
   providerCooldownSeconds: intEnv("PROVIDER_COOLDOWN_SECONDS", 60),
@@ -126,6 +130,11 @@ Deno.serve(async (req) => {
   if (config.providerApiKey.length === 0) {
     return new Response(JSON.stringify({
       error: { code: "internal", message: "API_FOOTBALL_KEY secret not set", retryable: false },
+    }), { status: 500, headers: { "content-type": "application/json" } });
+  }
+  if (config.jwtKeys.jwks.length === 0 && !config.jwtKeys.legacySecret) {
+    return new Response(JSON.stringify({
+      error: { code: "internal", message: "no JWT signing keys configured (SUPABASE_JWKS)", retryable: false },
     }), { status: 500, headers: { "content-type": "application/json" } });
   }
   return handleFootballRequest(req, deps);

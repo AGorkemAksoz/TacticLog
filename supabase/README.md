@@ -74,8 +74,8 @@ part of `supabase/migrations` and must not be applied remotely.
 3. `supabase db push` (applies `migrations/` only).
 4. `supabase functions deploy football`
 5. `supabase secrets set API_FOOTBALL_KEY=<key>`
-   (`SUPABASE_JWT_SECRET` and `SUPABASE_SERVICE_ROLE_KEY` are managed
-   automatically by the platform.)
+   (`SUPABASE_JWKS` — or `SUPABASE_JWT_SECRET` on legacy projects — and
+   `SUPABASE_SERVICE_ROLE_KEY` are managed automatically by the platform.)
 
 `tests/database/*` are never pushed; `bootstrap_local_auth.sql` is for plain
 Postgres engines only.
@@ -108,10 +108,15 @@ and is never forwarded upstream.
 
 Pipeline per request:
 
-1. **Session**: HS256 verification of the Supabase JWT against
-   `SUPABASE_JWT_SECRET`; role must be `authenticated` (anonymous users
-   included — GoTrue issues them the same role). `anon`/`service_role` and
-   expired tokens are rejected.
+1. **Session**: verification of the caller's Supabase session JWT, honoring
+   both signing mechanisms: ES256 against the platform-provisioned
+   `SUPABASE_JWKS` (asymmetric signing keys, the current default, matched by
+   `kid`) and — when configured — legacy HS256 against the optional
+   `SUPABASE_JWT_SECRET`. There is no hard dependency on the legacy secret.
+   `alg: none`/unknown algorithms are rejected. Role must be `authenticated`
+   (anonymous users included — GoTrue issues them the same role); `anon` and
+   `service_role` tokens and expired tokens are rejected. Platform-level
+   `verify_jwt = true` stays enabled — this is defense in depth.
 2. **Validation**: strict allow-list (see above).
 3. **Shared cache**: keyed by the *normalized provider request*, so all
    users share entries. Physical lifetime = TTL + stale grace; between
@@ -147,8 +152,9 @@ Deno entrypoint imports; tests run it under Node's TS test runner:
 
 ```
 cd supabase/functions
-npm test        # node --test; 23 tests: auth, allow-list, cache, TTL,
-                # cooldown, quota guard, 429/error/timeout normalization
+npm test        # node --test; 32 tests: auth incl. ES256/JWKS vs legacy
+                # HS256 compatibility, allow-list, cache/TTL, cooldown,
+                # quota guard, 429/error/timeout normalization
 ```
 
 Deno itself is not required locally (and `supabase functions serve` needs
