@@ -6,7 +6,11 @@ import SwiftData
 @MainActor
 struct LocalJournalRepositoryTests {
     private func makeRepository() throws -> LocalJournalRepository {
-        let schema = Schema([JournalRecord.self, NoteRecord.self, SnapshotRecord.self])
+        let schema = Schema([
+            JournalRecord.self, NoteRecord.self, SnapshotRecord.self,
+            HalfTimeReviewRecord.self, PostMatchReviewRecord.self,
+            SyncCursorRecord.self,
+        ])
         let container = try ModelContainer(
             for: schema,
             configurations: [ModelConfiguration(isStoredInMemoryOnly: true)]

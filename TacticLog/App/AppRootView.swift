@@ -38,6 +38,7 @@ struct AppRootView: View {
             // With no credentials configured this is a no-op; with network
             // problems the app stays usable offline and sync retries later.
             await environment.sessionStore.restore()
+            environment.startSyncLoop()
         }
     }
 }

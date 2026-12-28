@@ -4,7 +4,7 @@ import Foundation
 /// generic decoding without forcing every DTO shape into the envelope type.
 /// The proxy `data` field is re-encoded from this and decoded again into the
 /// concrete DTO array for the operation — two cheap passes, no Any-casting.
-enum JSONValue: Codable, Hashable {
+enum JSONValue: Codable, Hashable, Sendable {
     case string(String)
     case number(Double)
     case bool(Bool)

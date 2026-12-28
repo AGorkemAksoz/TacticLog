@@ -36,13 +36,44 @@ final class AppEnvironment {
             self.matchProvider = MockMatchProvider()
         }
         self.modelContainer = modelContainer
-        self.journalRepository = journalRepository ?? LocalJournalRepository(container: modelContainer)
+        if let journalRepository {
+            self.journalRepository = journalRepository
+        } else if sessions.supabase != nil {
+            // Cloud credentials present: local-first writes with Supabase
+            // synchronization behind the same repository interface.
+            let local = LocalJournalRepository(container: modelContainer)
+            self.journalRepository = SyncingJournalRepository(
+                local: local,
+                gateway: SupabaseCloudGateway(client: sessions.supabase!),
+                auth: sessions,
+                container: modelContainer
+            )
+        } else {
+            self.journalRepository = LocalJournalRepository(container: modelContainer)
+        }
+    }
+
+    /// Starts auth/foreground/connectivity-triggered background syncing and
+    /// runs the first pass. Call once from the root scene.
+    func startSyncLoop() {
+        // Cast required: these are concrete members, protocol-extension
+        // defaults would statically bind to the no-op otherwise.
+        (journalRepository as? SyncingJournalRepository)?.startSyncLoop()
+    }
+
+    /// Explicit pull+push (pull-to-refresh, debug actions).
+    func refreshFromCloud() async {
+        await (journalRepository as? SyncingJournalRepository)?.refreshFromCloud()
     }
 
     /// Persistent store with an in-memory fallback so previews and test
     /// launches never crash on store migration problems.
     static func makeModelContainer(inMemory: Bool = false) -> ModelContainer {
-        let schema = Schema([JournalRecord.self, NoteRecord.self, SnapshotRecord.self])
+        let schema = Schema([
+            JournalRecord.self, NoteRecord.self, SnapshotRecord.self,
+            HalfTimeReviewRecord.self, PostMatchReviewRecord.self,
+            SyncCursorRecord.self,
+        ])
         let configuration = ModelConfiguration(
             "tacticlog",
             schema: schema,

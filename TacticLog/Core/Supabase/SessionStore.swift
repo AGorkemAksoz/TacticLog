@@ -29,8 +29,7 @@ final class SessionStore {
         case unavailable(String) // transient failure; operations retry later
     }
 
-    enum LinkOutcome: Equatable {
-        case connected                     // email + password attached, identity upgraded
+    enum LinkOutcome: Equatable {        case connected                     // email + password attached, identity upgraded
         case confirmationRequired(String)  // email moved; user must confirm it
         case emailTaken                    // email belongs to another account; data intact
     }
@@ -42,6 +41,12 @@ final class SessionStore {
 
     private(set) var phase: Phase = .missingConfig
     private(set) var userID: UUID?
+
+    /// Posted whenever the auth phase or user identity changes (restore,
+    /// anonymous sign-in, recovery, email upgrade). The sync coordinator
+    /// listens to start or re-arm synchronization after auth becomes ready.
+    static let didChangeNotification = Notification.Name("TacticLog.session.didChange")
+
     private(set) var isBusy = false
     /// Email moved onto the anonymous account while confirmation is pending.
     private(set) var pendingUpgradeEmail: String?
@@ -103,6 +108,7 @@ final class SessionStore {
             apply(try await auth.signInAnonymously())
         } catch {
             phase = .unavailable(Self.describe(error))
+            postDidChange()
         }
     }
 
@@ -208,6 +214,11 @@ final class SessionStore {
             phase = .email
             pendingUpgradeEmail = nil
         }
+        postDidChange()
+    }
+
+    private func postDidChange() {
+        NotificationCenter.default.post(name: Self.didChangeNotification, object: nil)
     }
 
     static func describe(_ error: Error) -> String {

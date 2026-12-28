@@ -169,3 +169,73 @@ centralized in `TacticLog/Domain/Models/CompetitionConfig.swift` on the app
 side; live `/leagues` verification with a real key is still pending and the
 function's `/leagues` operation exists to re-verify coverage flags at any
 time without exposing the key.
+
+## Sync design (iOS client, M2 Step 4)
+
+Implemented in `TacticLog/Data/` (`Remote/CloudSyncGateway.swift`,
+`Repositories/SyncingJournalRepository.swift`,
+`Repositories/SyncRecordMapping.swift`, `Persistence/SyncMetadata.swift`).
+The UI keeps talking to the unchanged `JournalRepository` protocol;
+`SyncingJournalRepository` wraps `LocalJournalRepository` and adds
+Supabase synchronization behind it.
+
+### Sync flow
+
+1. **Local-first writes.** Every repository call hits SwiftData first and
+   completes offline; the record is stamped `pending`
+   (`SyncStatusStorable`) and a debounced sync pass is scheduled.
+2. **Triggers.** Launch, auth restore/recovery
+   (`SessionStore.didChangeNotification`), foreground, connectivity
+   restore (`NWPathMonitor`), explicit refresh, and any local mutation.
+   Passes never overlap: a request during a running pass sets a rerun
+   flag (no concurrent duplicate sync jobs).
+3. **Identity claim.** Records written before a Supabase session existed
+   carry the local guest UUID; the first signed-in pass re-points them to
+   the Supabase user id *before* pushing (they were never pushed, so
+   another account's rows can never be reassigned). UUIDs survive the
+   anonymous→email upgrade, so data needs no second claim.
+4. **Push (parent-before-child).** `match_journals` first, then
+   notes/snapshots/reviews whose journal is confirmed `synced` (the
+   composite FK target). New rows use idempotent client-UUID inserts (a
+   `23505` unique violation falls back to an unconditional update, so a
+   lost response is harmless). Updates are guarded by
+   `eq(updated_at, baseVersion)` — the exact server `updated_at` text of
+   the last accepted version, stored verbatim (never re-serialized).
+   Transient failures back off exponentially (2s → 10min cap,
+   `nextRetryAt`); unauthorized keeps the row queued without burning
+   attempts; permanent errors mark the row `failed` with the reason.
+   Pushes always send `deleted_at = null`, re-activating a remotely
+   tombstoned row when the same user edited it offline.
+5. **Pull.** Per-table compound keyset cursors
+   `(updated_at, id) > (cursor)` via the PostgREST composition
+   `updated_at.gt.V, and(updated_at.eq.V, id.gt.UUID)`; pages of 200,
+   cursors persisted in SwiftData (`SyncCursorRecord`) so relaunches
+   resume exactly. Soft-deletes come down as tombstones.
+
+### Conflict strategy
+
+* **Version source.** The server trigger owns `updated_at`; it is the
+  only version token. Client `updatedAt` (last local edit) is used solely
+  for last-write-wins comparison, never as a version.
+* **Detection.** A guarded update matching 0 rows probes existence:
+  row exists at another version → *version conflict* (concurrent edit);
+  row absent → re-insert. Conflicts are never silently overwritten: the
+  row is re-queued and re-pushed unguarded, resolving content by
+  last-write-wins on edit timestamps (the loser converges because it
+  re-pulls the winning version afterwards).
+* **Pull policy.** Remote tombstone + unsynced local edit → keep local
+  (push re-activates). Local unsynced edit + remote change → newer edit
+  wins (LWW); the newer-local case leaves the row queued. Synced rows
+  simply adopt newer remote versions and record the new token. Children
+  whose parent journal is absent locally are skipped (no stub rows).
+* **MVP scope.** Single-user multi-device only. No per-field merging
+  (whole-row LWW), no attachment/blob sync, no cross-device realtime
+  push (pull-on-trigger only). Failed-conflict rows surface via
+  `lastSyncError` for a later UI (M3+).
+
+### Status
+
+All behavior above is covered by unit tests against a scripted fake
+gateway (`TacticLogTests/SyncingJournalRepositoryTests.swift`). Against a
+real hosted Supabase project the flow is **live-pending** (no hosted
+project yet, same caveat as the Edge Function).

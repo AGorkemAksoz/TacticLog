@@ -10,13 +10,26 @@ final class LocalJournalRepository: JournalRepository {
     /// Stable identity for guest mode. Replaced by the Supabase user id
     /// once authentication is introduced.
     private let guestUserId: UUID
+    /// Identity used for reads and writes. Stands in for `guestUserId` alone;
+    /// `SyncingJournalRepository` switches it to the Supabase user id once a
+    /// session exists (after claiming pre-session records).
+    private var activeUserId: UUID
 
     init(container: ModelContainer) {
         self.container = container
         self.guestUserId = LocalJournalRepository.loadOrCreateGuestUserId()
+        self.activeUserId = guestUserId
     }
 
-    var currentUserId: UUID { guestUserId }
+    var currentUserId: UUID { activeUserId }
+
+    /// Points reads/writes at another identity (`nil` restores the guest id).
+    func setActiveUserId(_ userId: UUID?) {
+        activeUserId = userId ?? guestUserId
+    }
+
+    /// Local device identity created before any cloud session existed.
+    var localGuestUserId: UUID { guestUserId }
 
     // MARK: - Journal lifecycle
 
@@ -54,7 +67,7 @@ final class LocalJournalRepository: JournalRepository {
 
         let record = JournalRecord(
             id: journalID,
-            userId: guestUserId,
+            userId: activeUserId,
             fixtureId: match.providerFixtureId,
             analysisStatusRaw: AnalysisStatus.inProgress.rawValue,
             currentPhaseRaw: AnalysisPhase.preMatch.rawValue,
@@ -66,7 +79,7 @@ final class LocalJournalRepository: JournalRepository {
         try context.save()
         return MatchJournal(
             id: journalID,
-            userId: guestUserId,
+            userId: activeUserId,
             fixtureId: match.providerFixtureId,
             createdAt: now,
             updatedAt: now
@@ -97,7 +110,7 @@ final class LocalJournalRepository: JournalRepository {
             createdAt: note.createdAt
         )
         journal.notes.append(record)
-        journal.updatedAt = .now
+        journal.markLocalEdit()
         try context.save()
     }
 
@@ -122,7 +135,7 @@ final class LocalJournalRepository: JournalRepository {
             createdAt: snapshot.createdAt
         )
         journal.snapshots.append(record)
-        journal.updatedAt = .now
+        journal.markLocalEdit()
         try context.save()
     }
 
@@ -132,7 +145,7 @@ final class LocalJournalRepository: JournalRepository {
             throw JournalRepositoryError.journalNotFound(journalId)
         }
         journal.currentPhaseRaw = phase.rawValue
-        journal.updatedAt = .now
+        journal.markLocalEdit()
         try context.save()
     }
 
@@ -143,7 +156,7 @@ final class LocalJournalRepository: JournalRepository {
         }
         journal.analysisStatusRaw = AnalysisStatus.completed.rawValue
         journal.currentPhaseRaw = AnalysisPhase.postMatch.rawValue
-        journal.updatedAt = .now
+        journal.markLocalEdit()
         try context.save()
     }
 
@@ -153,7 +166,7 @@ final class LocalJournalRepository: JournalRepository {
             throw JournalRepositoryError.journalNotFound(journalId)
         }
         journal.analysisStatusRaw = AnalysisStatus.inProgress.rawValue
-        journal.updatedAt = .now
+        journal.markLocalEdit()
         try context.save()
     }
 
@@ -206,8 +219,8 @@ final class LocalJournalRepository: JournalRepository {
     // MARK: - Helpers
 
     private func fetchJournalRecords() throws -> [JournalRecord] {
-        let currentGuestID = guestUserId
-        let descriptor = FetchDescriptor<JournalRecord>(predicate: #Predicate { $0.userId == currentGuestID })
+        let currentUserID = activeUserId
+        let descriptor = FetchDescriptor<JournalRecord>(predicate: #Predicate { $0.userId == currentUserID })
         return try container.mainContext.fetch(descriptor)
     }
 

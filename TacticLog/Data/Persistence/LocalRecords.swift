@@ -24,6 +24,19 @@ final class JournalRecord {
     var notes: [NoteRecord] = []
     @Relationship(deleteRule: .cascade, inverse: \SnapshotRecord.journal)
     var snapshots: [SnapshotRecord] = []
+    @Relationship(deleteRule: .cascade, inverse: \HalfTimeReviewRecord.journal)
+    var halfTimeReviews: [HalfTimeReviewRecord] = []
+    @Relationship(deleteRule: .cascade, inverse: \PostMatchReviewRecord.journal)
+    var postMatchReviews: [PostMatchReviewRecord] = []
+
+    // Sync bookkeeping (see SyncStatusStorable / SyncingJournalRepository).
+    var syncStateRaw: String = SyncState.pending.rawValue
+    var syncAttempts: Int = 0
+    var lastSyncError: String?
+    /// Server-authoritative `updated_at` of the version the cloud last
+    /// accepted; doubles as the optimistic-concurrency token for updates.
+    var baseVersion: String?
+    var nextRetryAt: Date?
 
     init(
         id: UUID,
@@ -56,7 +69,15 @@ final class NoteRecord {
     var playerRefData: Data?
     var content: String
     var createdAt: Date
+    var updatedAt: Date = Date()
     var journal: JournalRecord?
+
+    // Sync bookkeeping (see SyncStatusStorable / SyncingJournalRepository).
+    var syncStateRaw: String = SyncState.pending.rawValue
+    var syncAttempts: Int = 0
+    var lastSyncError: String?
+    var baseVersion: String?
+    var nextRetryAt: Date?
 
     init(
         id: UUID,
@@ -89,7 +110,15 @@ final class SnapshotRecord {
     var payloadData: Data
     var note: String?
     var createdAt: Date
+    var updatedAt: Date = Date()
     var journal: JournalRecord?
+
+    // Sync bookkeeping (see SyncStatusStorable / SyncingJournalRepository).
+    var syncStateRaw: String = SyncState.pending.rawValue
+    var syncAttempts: Int = 0
+    var lastSyncError: String?
+    var baseVersion: String?
+    var nextRetryAt: Date?
 
     init(
         id: UUID,
@@ -120,3 +149,92 @@ struct MatchSnapshotInfo: Codable, Hashable {
     let competitionName: String
     let kickoffDate: Date
 }
+
+// MARK: - Reviews
+//
+// Half-time and post-match reviews are one-per-journal (UNIQUE journal_id
+// server-side). The review editing UI arrives in M3; the records exist now
+// so the sync engine round-trips them from the first cloud pass. JSON
+// payloads mirror the Postgres jsonb columns exactly.
+
+@Model
+final class HalfTimeReviewRecord {
+    @Attribute(.unique) var id: UUID
+    /// JSON-encoded assessment objects (may be absent).
+    var homeAssessmentData: Data?
+    var awayAssessmentData: Data?
+    /// JSON-encoded [String] arrays.
+    var problemsData: Data
+    var expectationsData: Data
+    var createdAt: Date
+    var updatedAt: Date = Date()
+    var journal: JournalRecord?
+
+    // Sync bookkeeping (see SyncStatusStorable / SyncingJournalRepository).
+    var syncStateRaw: String = SyncState.pending.rawValue
+    var syncAttempts: Int = 0
+    var lastSyncError: String?
+    var baseVersion: String?
+    var nextRetryAt: Date?
+
+    init(
+        id: UUID,
+        homeAssessmentData: Data?,
+        awayAssessmentData: Data?,
+        problemsData: Data,
+        expectationsData: Data,
+        createdAt: Date
+    ) {
+        self.id = id
+        self.homeAssessmentData = homeAssessmentData
+        self.awayAssessmentData = awayAssessmentData
+        self.problemsData = problemsData
+        self.expectationsData = expectationsData
+        self.createdAt = createdAt
+    }
+}
+
+@Model
+final class PostMatchReviewRecord {
+    @Attribute(.unique) var id: UUID
+    var overview: String?
+    /// JSON-encoded [UUID] arrays.
+    var keySnapshotIdsData: Data
+    var playerObservationsData: Data
+    var finalAssessment: String?
+    var completedAt: Date?
+    var createdAt: Date
+    var updatedAt: Date = Date()
+    var journal: JournalRecord?
+
+    // Sync bookkeeping (see SyncStatusStorable / SyncingJournalRepository).
+    var syncStateRaw: String = SyncState.pending.rawValue
+    var syncAttempts: Int = 0
+    var lastSyncError: String?
+    var baseVersion: String?
+    var nextRetryAt: Date?
+
+    init(
+        id: UUID,
+        overview: String?,
+        keySnapshotIdsData: Data,
+        playerObservationsData: Data,
+        finalAssessment: String?,
+        completedAt: Date?,
+        createdAt: Date
+    ) {
+        self.id = id
+        self.overview = overview
+        self.keySnapshotIdsData = keySnapshotIdsData
+        self.playerObservationsData = playerObservationsData
+        self.finalAssessment = finalAssessment
+        self.completedAt = completedAt
+        self.createdAt = createdAt
+    }
+}
+
+extension JournalRecord: SyncStatusStorable {}
+extension NoteRecord: SyncStatusStorable {}
+extension SnapshotRecord: SyncStatusStorable {}
+extension HalfTimeReviewRecord: SyncStatusStorable {}
+extension PostMatchReviewRecord: SyncStatusStorable {}
