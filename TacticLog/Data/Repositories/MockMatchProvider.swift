@@ -4,13 +4,16 @@ import Foundation
 /// state the UI must handle: upcoming, live, halftime, finished, postponed,
 /// confirmed lineups, and "lineup not available".
 ///
-/// NOTE: Competition ids (34 PL / 307 Süper Lig / 2 UCL) are tentative
-/// API-Football values; they are verified against the live API in Milestone 2.
-/// All data here is mock data, not provider output.
+/// League ids are verified against API-Football documentation and its
+/// league-id registry: Premier League = 39, Süper Lig = 203,
+/// UEFA Champions League = 2. (Note: 307 is the Saudi Pro League, not the
+/// Süper Lig.) Live verification through /leagues with the account key runs
+/// as the first Edge-Function smoke check. Team ids remain tentative until
+/// checked against /teams in Milestone 2. All fixture data here is mock data.
 enum MockFootballData {
     // MARK: Competitions
-    static let premierLeague = Competition(id: 34, name: "Premier League", country: "England")
-    static let superLig = Competition(id: 307, name: "Süper Lig", country: "Türkiye")
+    static let premierLeague = Competition(id: 39, name: "Premier League", country: "England")
+    static let superLig = Competition(id: 203, name: "Süper Lig", country: "Türkiye")
     static let championsLeague = Competition(id: 2, name: "Champions League", country: "Europe")
 
     static var allCompetitions: [Competition] { [premierLeague, superLig, championsLeague] }
