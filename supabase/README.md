@@ -226,14 +226,17 @@ Supabase synchronization behind it.
 
 ### Conflict strategy
 
+Conflict handling is **preserve-both**, not silent last-write-wins: a
+detected concurrent whole-row edit never lets one side overwrite the
+other without an explicit decision.
+
 * **Version source.** Every sync table carries a trigger-maintained
   `revision` (1 on insert, `old + 1` on every update, never client-
   forgeable). Guarded updates replay the revision the client last saw;
-  any mismatch is a *detected* concurrent edit. `updated_at` remains the
-  pull keyset cursor; the client's `updatedAt` (last local edit) is used
-  solely for last-write-wins comparison and is clock-skew sensitive —
-  that skew is confined to the one documented LWW comparison below and
-  can never force an overwrite through the revision guard.
+  any mismatch against the freshly refetched remote row is a *detected*
+  conflict. Conflict detection uses server tokens only — the client
+  clock no longer participates in any win/lose comparison.
+  `updated_at` remains the pull keyset cursor.
 * **Push conflicts.** A rejected update never re-sends blind. The engine
   fetches the current remote row and applies a documented policy:
   remote row absent → re-insert; remote tombstoned and this is not an
@@ -242,31 +245,51 @@ Supabase synchronization behind it.
   remote_delete_wins` — a stale pending update can never resurrect a
   deleted row); remote tombstoned + queued explicit restore → retry
   guarded on the fresh revision with `deleted_at = null` (restoring is
-  the *only* operation that clears a tombstone); both rows live → retry
-  once, still revision-guarded, on the remote's current revision, so
-  whole-row last-write-wins is decided by server arrival order
-  (`lastSyncError = version_conflict_local_wins`). If that retry races
-  again the row re-queues with the newest known tokens. There is no
-  unguarded update path anywhere in the engine.
+  the *only* operation that clears a tombstone); remote already carries
+  exactly this payload (lost response of an accepted write) → adopt the
+  remote tokens; both rows live with different content → **preserve the
+  conflict**: the record keeps its local content ("mine"),
+  `conflictTheirsJSON` stores the canonical remote version ("theirs"),
+  the remote's tokens are adopted as the base, and the row moves to
+  `syncState = .conflicted` with `lastSyncError =
+  revision_conflict_preserved`. Conflicted rows leave the push queue —
+  there is no automatic retry and **no code path overwrites the latest
+  remote version after a conflict**. There is no unguarded update path
+  anywhere in the engine.
 * **Pull policy.** Remote tombstone → the delete wins, even over an
-  unsynced local edit (which converges through the same push-side
-  policy); a queued explicit restore is the only exception. Local delete
-  still queued → remote content never overwrites it (deletes beat edits
-  in the MVP). Local unsynced edit + remote change → newer edit wins by
-  comparing the local edit time against the remote server version (the
-  documented clock-skew-sensitive comparison); a newer local edit stays
-  queued and lands through the guarded push. Synced rows adopt newer
+  unsynced local edit or a preserved conflict (whose mirror survives so
+  both versions stay visible); a queued explicit restore is the only
+  exception. Local delete still queued → remote content never overwrites
+  it (deletes beat edits in the MVP). Row already `.conflicted` → the
+  mirror and base tokens refresh to the newest cloud version; the
+  preserved local content waits untouched. Local unsynced edit + remote
+  version different from the recorded base → both sides changed
+  independently: preserve the conflict exactly as on push (no
+  clock-comparison silently drops either side). Synced rows adopt newer
   remote versions and record both new tokens. Children whose parent
   journal is absent locally are skipped (no stub rows).
+* **Explicit resolution.** `.conflicted` is terminal until the user
+  decides: `SyncingJournalRepository.resolveConflict(id:table:keeping:)`
+  with `ConflictSide.remote` adopts the mirrored cloud content into the
+  row (no cloud write — the remote is already canonical) or
+  `ConflictSide.local` re-queues this device's version as a guarded
+  push against the adopted revision (if the cloud moved on meanwhile
+  the guard fails and the conflict is simply re-preserved — the newer
+  remote is still never overwritten). A fresh local edit on a conflicted
+  row also re-queues it; an accepted push ends the conflict. The future
+  M3+ resolution UI presents the row's content against
+  `conflictRemoteValues` / `conflictDetectedAt`; the UI itself is out of
+  scope here.
 * **Restore semantics.** Tombstones are soft locally too: deleted rows
   stay on disk, hidden from queries, until their tombstone is confirmed.
   `deleteJournal/Note/Snapshot` and `restoreJournal/Note/Snapshot` are
   explicit repository operations; `markLocalEdit` never touches deletion
   state, and journals never cascade deletes to their children.
 * **MVP scope.** Single-user multi-device only. No per-field merging
-  (whole-row LWW), no attachment/blob sync, no cross-device realtime
-  push (pull-on-trigger only). Conflict outcomes surface via
-  `lastSyncError` for a later UI (M3+).
+  (whole-row conflicts only), no attachment/blob sync, no cross-device
+  realtime push (pull-on-trigger only). Conflicts surface through
+  `syncState == .conflicted`, `conflictRemoteValues` and
+  `lastSyncError` for the later resolution UI (M3+).
 
 ### Status
 

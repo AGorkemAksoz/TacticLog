@@ -212,6 +212,97 @@ final class SyncingJournalRepository: JournalRepository {
         await runSyncPass()
     }
 
+    // MARK: - Conflict resolution
+
+    /// Which side of a preserved sync conflict to keep.
+    enum ConflictSide: Sendable {
+        /// Keep this device's version; it re-enters the push queue under
+        /// the revision guard (a still-newer cloud version re-preserves
+        /// the conflict instead of being overwritten).
+        case local
+        /// Accept the canonical cloud version and discard the preserved
+        /// local edit from the row's columns.
+        case remote
+    }
+
+    /// Explicitly resolves a preserved whole-row conflict. Rows parked in
+    /// `.conflicted` never change on their own — no automatic push, no
+    /// silent overwrite — until this is called (a future resolution UI
+    /// presents the record's content against `conflictRemoteValues`).
+    func resolveConflict(id: UUID, table: CloudTable, keeping side: ConflictSide) async throws {
+        guard let record = syncableRecord(id: id, table: table),
+              record.syncState == .conflicted
+        else { return }
+        switch side {
+        case .remote:
+            adoptMirroredRemote(record, table: table)
+            record.clearConflict()
+            record.syncState = .synced
+            record.syncAttempts = 0
+            record.nextRetryAt = nil
+            record.lastSyncError = nil
+            try container.mainContext.save()
+        case .local:
+            record.clearConflict()
+            record.markLocalEdit(at: clock())
+            try container.mainContext.save()
+            // Push now under the adopted remote revision as guard; if the
+            // cloud moved on again the guarded update fails and the
+            // conflict is re-preserved — the remote is never overwritten
+            // blindly.
+            await pushAllPending()
+            try container.mainContext.save()
+        }
+    }
+
+    private func syncableRecord(id: UUID, table: CloudTable) -> (any SyncStatusStorable)? {
+        switch table {
+        case .journals: journalRecord(id: id)
+        case .notes: noteRecord(id: id)
+        case .snapshots: snapshotRecord(id: id)
+        case .halfTimeReviews: halfTimeReviewRecord(id: id)
+        case .postMatchReviews: postMatchReviewRecord(id: id)
+        }
+    }
+
+    /// Writes the mirrored remote content back into the record's columns
+    /// for a `.remote` resolution (same column mapping the pull uses).
+    private func adoptMirroredRemote<R: SyncStatusStorable>(_ record: R, table: CloudTable) {
+        guard let values = record.conflictRemoteValues else { return }
+        let version = record.baseVersion ?? ""
+        let row = CloudRow(
+            table: table,
+            id: record.id,
+            version: version,
+            versionDate: SyncTimestamp.date(from: version),
+            revision: record.baseRevision,
+            deletedAt: nil,
+            values: values
+        )
+        switch record {
+        case let r as JournalRecord:
+            _ = Self.applyJournalColumns(from: row, to: r)
+        case let r as NoteRecord:
+            if let journal = r.journal {
+                _ = Self.applyNoteColumns(from: row, to: r, journal: journal)
+            }
+        case let r as SnapshotRecord:
+            if let journal = r.journal {
+                _ = Self.applySnapshotColumns(from: row, to: r, journal: journal)
+            }
+        case let r as HalfTimeReviewRecord:
+            if let journal = r.journal {
+                _ = Self.applyHalfTimeReviewColumns(from: row, to: r, journal: journal)
+            }
+        case let r as PostMatchReviewRecord:
+            if let journal = r.journal {
+                _ = Self.applyPostMatchReviewColumns(from: row, to: r, journal: journal)
+            }
+        default:
+            break
+        }
+    }
+
     /// Coalescing scheduler: bursts of mutations collapse into one pass,
     /// and passes never overlap (no concurrent duplicate sync jobs).
     private func scheduleSync() {
@@ -383,10 +474,13 @@ final class SyncingJournalRepository: JournalRepository {
     /// * Remote tombstoned + queued explicit restore → retry on the
     ///   remote's current revision; restoring is the only operation
     ///   allowed to clear a tombstone.
-    /// * Both live → genuine concurrent whole-row edit: retry once, still
-    ///   revision-guarded, on the remote's current revision. Content
-    ///   resolves last-write-wins by server arrival order; nothing is ever
-    ///   updated unguarded.
+    /// * Both live and the remote already carries exactly our payload →
+    ///   the accepted version's response was simply lost; adopt its tokens.
+    /// * Both live and content differs → genuine concurrent whole-row edit:
+    ///   **preserve the conflict** (both versions kept, remote becomes the
+    ///   recorded base) instead of overwriting; the row leaves the push
+    ///   queue until `resolveConflict` is called. Nothing is ever updated
+    ///   unguarded.
     private func resolveRejectedPush<R: SyncStatusStorable>(
         _ record: R,
         table: CloudTable,
@@ -402,7 +496,11 @@ final class SyncingJournalRepository: JournalRepository {
                 case .applied(let version, let revision):
                     record.recordSyncSuccess(serverVersion: version ?? "", serverRevision: revision)
                 case .rejected(let raced):
-                    requeue(record, against: raced, note: "insert-after-missing rejected")
+                    if let raced {
+                        preserveConflict(record, remote: raced, payload: payload)
+                    } else {
+                        requeue(record, against: nil, note: "insert-after-missing rejected")
+                    }
                 }
             } catch {
                 record.recordPushFailure(
@@ -419,20 +517,75 @@ final class SyncingJournalRepository: JournalRepository {
             return
         }
 
-        do {
-            let retry = try await gateway.update(
-                table: table, id: record.id, values: payload, baseRevision: remote.revision
-            )
-            switch retry {
-            case .applied(let version, let revision):
-                record.recordSyncSuccess(serverVersion: version ?? "", serverRevision: revision)
-                record.lastSyncError = record.pendingReactivation ? nil : "version_conflict_local_wins"
-            case .rejected(let raced):
-                requeue(record, against: raced, note: "version_conflict")
-            }
-        } catch {
-            record.recordPushFailure(error: error.localizedDescription, at: clock())
+        if !remote.isDeleted, Self.payloadMatches(payload, remote: remote) {
+            // The cloud already holds exactly our content (e.g. an earlier
+            // accepted write whose response was lost). Adopt its tokens.
+            record.recordSyncSuccess(serverVersion: remote.version, serverRevision: remote.revision)
+            return
         }
+
+        if remote.isDeleted {
+            // Explicit restore racing another write: one guarded retry on
+            // the remote's current revision; restoring is the only
+            // operation allowed to clear a tombstone.
+            do {
+                let retry = try await gateway.update(
+                    table: table, id: record.id, values: payload, baseRevision: remote.revision
+                )
+                switch retry {
+                case .applied(let version, let revision):
+                    record.recordSyncSuccess(serverVersion: version ?? "", serverRevision: revision)
+                case .rejected(let raced):
+                    if let raced {
+                        preserveConflict(record, remote: raced, payload: payload)
+                    } else {
+                        requeue(record, against: nil, note: "restore retry raced")
+                    }
+                }
+            } catch {
+                record.recordPushFailure(error: error.localizedDescription, at: clock())
+            }
+            return
+        }
+
+        // Both live, content differs: never silently overwrite the newer
+        // cloud version with this device's stale edit. Preserve both.
+        preserveConflict(record, remote: remote, payload: payload)
+    }
+
+    /// Keeps both versions of a whole-row conflict. The record's columns
+    /// remain the local ("mine") version, `conflictTheirsJSON` mirrors the
+    /// remote one, and the remote tokens become the recorded base — the
+    /// cloud version is canonical until `resolveConflict` says otherwise.
+    /// The row drops out of the push queue; no automatic write follows.
+    private func preserveConflict<R: SyncStatusStorable>(
+        _ record: R, remote: CloudRow, payload: [String: JSONValue]?
+    ) {
+        // An identical payload is a lost response, not a conflict.
+        if let payload, Self.payloadMatches(payload, remote: remote) {
+            record.recordSyncSuccess(serverVersion: remote.version, serverRevision: remote.revision)
+            return
+        }
+        record.conflictTheirsJSON = SyncConflictPayload.encode(remote.values)
+        record.conflictDetectedAt = clock()
+        record.baseVersion = remote.version
+        record.baseRevision = remote.revision
+        record.syncState = .conflicted
+        record.syncAttempts = 0
+        record.nextRetryAt = nil
+        record.pendingReactivation = false
+        record.lastSyncError = "revision_conflict_preserved"
+    }
+
+    /// Whether the remote row already carries exactly this payload's
+    /// content. Identity and server-normalized columns are excluded; the
+    /// comparison covers every content field the client controls.
+    static func payloadMatches(_ payload: [String: JSONValue], remote: CloudRow) -> Bool {
+        let serverNormalized: Set<String> = ["createdAt"]
+        for (key, value) in payload where !serverNormalized.contains(key) {
+            guard remote.values[key] == value else { return false }
+        }
+        return true
     }
 
     /// Lost another race before the retry landed: adopt the newest known
@@ -518,16 +671,20 @@ final class SyncingJournalRepository: JournalRepository {
 
     /// Pull policy (see supabase/README "Conflict strategy"):
     /// 1. Remote tombstone → the delete wins, always: it soft-deletes even
-    ///    a row with unsynced local edits (whose stale push then converges
-    ///    through the same policy). The only exception is a queued
-    ///    explicit restore, which clears the tombstone on its push.
+    ///    a row with unsynced local edits or a pending conflict (whose
+    ///    stale push then converges through the same policy). The only
+    ///    exception is a queued explicit restore, which clears the tombstone
+    ///    on its push.
     /// 2. Local delete still queued → remote content never overwrites it;
     ///    the tombstone push lands (MVP precedence: deletes beat edits).
-    /// 3. Local unsynced edits + remote change → whole-row last-write-wins
-    ///    by comparing the local edit time against the remote server
-    ///    version; an older local edit is dropped, a newer one survives to
-    ///    the push phase.
-    /// 4. Synced rows adopt newer remote versions and record the new tokens.
+    /// 3. Row already in a conflict → the remote mirror and tokens are
+    ///    refreshed to the newest cloud version; the preserved local content
+    ///    waits untouched for explicit resolution.
+    /// 4. Local unsynced edit + remote version different from the recorded
+    ///    base → both sides changed independently: the conflict is
+    ///    preserved (local content kept, remote mirrored and adopted as the
+    ///    base). No clock-comparison silently drops either side.
+    /// 5. Synced rows adopt newer remote versions and record the new tokens.
     private func applyRemote(_ row: CloudRow) {
         switch row.table {
         case .journals: applyRemoteJournal(row)
@@ -631,15 +788,44 @@ final class SyncingJournalRepository: JournalRepository {
     ) {
         if row.isDeleted {
             guard !record.pendingReactivation else { return } // explicit local restore wins
+            // Deletes beat edits (approved policy), but a preserved
+            // conflict's remote mirror survives so the pair stays visible
+            // to the resolution UI.
+            let mirror = record.conflictTheirsJSON
+            let detectedAt = record.conflictDetectedAt
             softDelete(record, adopting: row)
+            record.conflictTheirsJSON = mirror
+            record.conflictDetectedAt = detectedAt
             return
         }
         guard record.deletedAt == nil else { return } // queued local delete wins
+        if record.syncState == .conflicted {
+            // Already preserved: keep the local content untouched, but
+            // track the newest cloud version as the (canonical) base so a
+            // later `.local` resolution is guarded against it.
+            guard record.baseVersion != row.version || record.baseRevision != row.revision else {
+                return
+            }
+            record.conflictTheirsJSON = SyncConflictPayload.encode(row.values)
+            record.baseVersion = row.version
+            record.baseRevision = row.revision
+            return
+        }
         if record.needsPush {
-            guard resolveConflictIfNeeded(record, remote: row) else { return }
-            guard apply() else { return }
-            markSynced(record, row)
-            record.lastSyncError = "version_conflict_remote_wins"
+            guard record.baseRevision != nil else {
+                // Never confirmed remotely; this row is our own lost
+                // insert response — the pending push will converge.
+                return
+            }
+            guard record.baseVersion != row.version || record.baseRevision != row.revision else {
+                return // remote unchanged since our base; the queued push is still valid
+            }
+            // Both sides changed independently since the shared base:
+            // preserve both. The local edit stays in the columns, the
+            // remote content is mirrored and adopted as the canonical
+            // base; nothing is pushed or applied until explicit
+            // resolution. No clock comparison silently drops either side.
+            preserveConflict(record, remote: row, payload: nil)
             return
         }
         guard record.baseVersion != row.version || record.baseRevision != row.revision else {
@@ -647,21 +833,6 @@ final class SyncingJournalRepository: JournalRepository {
         }
         guard apply() else { return }
         markSynced(record, row)
-    }
-
-    /// Whether a newer remote version may be applied over a row that still
-    /// carries unsynced local edits. `false` keeps the local edit queued:
-    /// the local edit time is newer than the remote server version (client
-    /// vs server clock caveat documented in the README).
-    private func resolveConflictIfNeeded<R: SyncStatusStorable>(
-        _ record: R, remote row: CloudRow
-    ) -> Bool {
-        guard record.baseRevision != nil else {
-            // Never confirmed remotely; remote content is our own lost
-            // insert response — identical content, nothing to apply.
-            return false
-        }
-        return record.updatedAt < (row.versionDate ?? .distantPast)
     }
 
     private func markSynced<R: SyncStatusStorable>(_ record: R, _ row: CloudRow) {

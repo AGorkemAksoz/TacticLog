@@ -421,7 +421,7 @@ struct SyncingJournalRepositoryTests {
 
     // MARK: Revision-guarded updates / conflicts
 
-    @Test("Server revision is stored and replayed; a two-device conflict resolves via the refetched remote row, never unguarded")
+    @Test("Server revision is stored and replayed; a two-device conflict preserves both versions, never unguarded")
     func optimisticConcurrencyRevisionGuard() async throws {
         let f = try onlineFixture()
         let journal = try await f.repo.startAnalysis(for: makeMatch())
@@ -437,16 +437,30 @@ struct SyncingJournalRepositoryTests {
         await f.repo.runSyncPass()
 
         let updates = await f.gateway.updateCalls.filter { $0.table == .journals }
-        // First the guarded attempt fails against the stale revision; the
-        // resolver refetches the remote row and retries guarded on revision 2.
-        #expect(updates.map(\.base) == [1, 2])
+        // The guarded attempt fails against the stale revision; the resolver
+        // refetches the remote row and PRESERVES the conflict instead of
+        // blindly retrying over the other device's version.
+        #expect(updates.map(\.base) == [1])
         #expect(updates.allSatisfy { $0.base != nil }) // never an unguarded update
-        #expect(record.syncState == .synced)
-        #expect(record.baseRevision == 3) // tokens adopted from the accepted write
-        #expect(record.currentPhaseRaw == "first_half")
-        #expect(record.lastSyncError == "version_conflict_local_wins")
+        #expect(record.syncState == .conflicted)
+        #expect(record.lastSyncError == "revision_conflict_preserved")
+        #expect(record.currentPhaseRaw == "first_half") // mine: local content kept
+        // Theirs: the canonical cloud version mirrored and adopted as base.
+        let mirrored = try #require(record.conflictRemoteValues)
+        #expect(string(mirrored["currentPhase"]) == "pre_match")
+        #expect(record.baseVersion == "2026-01-05T11:00:00+00:00")
+        #expect(record.baseRevision == 2)
+        // The remote row is untouched: no retry overwrote the newest version.
         let stored = try #require(await f.gateway.storedRow(.journals, id: journal.id))
-        #expect(stored.revision == 3)
+        #expect(stored.revision == 2)
+        #expect(string(stored.values["currentPhase"]) == "pre_match")
+
+        // Conflicted rows wait for explicit resolution — later passes must
+        // not push them again.
+        await f.repo.runSyncPass()
+        let laterUpdates = await f.gateway.updateCalls.filter { $0.table == .journals }
+        #expect(laterUpdates.count == updates.count)
+        #expect(record.syncState == .conflicted)
     }
 
     // MARK: Pull
@@ -494,40 +508,57 @@ struct SyncingJournalRepositoryTests {
         #expect(record.baseRevision == 5)
     }
 
-    @Test("Pull never overwrites unsynced local edits; newer local content wins")
+    @Test("Pull preserves a conflict against unsynced local edits; resolving toward local pushes it")
     func pullPreservesPendingEdits() async throws {
         let f = try onlineFixture()
         let uid = try #require(f.auth.userID)
         let journal = try await f.repo.startAnalysis(for: makeMatch())
-        await f.repo.runSyncPass() // synced at ver-1
+        await f.repo.runSyncPass() // synced at ver-1 / revision 1
 
-        // Local edit (updatedAt is "now", newer than the remote version).
+        // Local edit queued; its push cannot land, so the row is still
+        // pending when the pull delivers the other device's version.
         try await f.repo.updatePhase(.secondHalf, for: journal.id)
-        // Its push cannot land, so the row is still pending when the pull
-        // delivers the other device's older edit.
         await f.gateway.setUpdateError(CloudGatewayError.transient("offline"))
-        await f.gateway.setFetchQueue(.journals, [Self.remoteJournalPage(
+        let remoteRow = try #require(Self.remoteJournalPage(
             id: journal.id, userId: uid, phase: "half_time_review",
-            version: "2026-01-02T00:00:00+00:00"
-        )])
+            version: "2026-01-02T00:00:00+00:00", revision: 3
+        ).first)
+        await f.gateway.seed(remoteRow)
+        await f.gateway.setFetchQueue(.journals, [[remoteRow]])
         await f.repo.runSyncPass()
 
         var record = try #require(journalRecord(f.container, id: journal.id))
-        #expect(record.currentPhaseRaw == "second_half") // local edit kept
-        #expect(record.syncState == .pending)
+        #expect(record.currentPhaseRaw == "second_half") // local edit kept ("mine")
+        #expect(record.syncState == .conflicted)
         #expect(record.deletedAt == nil)
+        // The remote version is mirrored ("theirs") and adopted as base.
+        let mirrored = try #require(record.conflictRemoteValues)
+        #expect(string(mirrored["currentPhase"]) == "half_time_review")
+        #expect(record.baseVersion == "2026-01-02T00:00:00+00:00")
+        #expect(record.baseRevision == 3)
+        let stored = try #require(await f.gateway.storedRow(.journals, id: journal.id))
+        #expect(stored.revision == 3) // cloud untouched
 
-        // Once connectivity returns, the local version lands last-write-wins.
+        // Resolving toward the local copy pushes it, guarded against the
+        // remote revision that was adopted at conflict time.
         await f.gateway.setUpdateError(nil)
-        f.clock.date = f.clock.date.addingTimeInterval(5)
-        await f.repo.runSyncPass()
+        f.clock.date = f.clock.date.addingTimeInterval(60) // clear backoff window
+        try await f.repo.resolveConflict(id: journal.id, table: .journals, keeping: .local)
+
         record = try #require(journalRecord(f.container, id: journal.id))
         #expect(record.currentPhaseRaw == "second_half")
         #expect(record.syncState == .synced)
+        #expect(record.conflictTheirsJSON == nil)
+        #expect(record.conflictDetectedAt == nil)
+        let lastUpdate = try #require(await f.gateway.updateCalls.last)
+        #expect(lastUpdate.base == 3) // guarded, never blind
+        let healed = try #require(await f.gateway.storedRow(.journals, id: journal.id))
+        #expect(string(healed.values["currentPhase"]) == "second_half")
+        #expect(record.baseRevision == healed.revision)
     }
 
-    @Test("A newer remote edit wins over an older unsynced local edit (documented LWW)")
-    func pullRemoteNewerWins() async throws {
+    @Test("A newer remote version over unsynced edits preserves the conflict; resolving toward remote adopts it")
+    func pullRemoteNewerPreservesConflict() async throws {
         let f = try onlineFixture()
         let uid = try #require(f.auth.userID)
         let journal = try await f.repo.startAnalysis(for: makeMatch())
@@ -535,16 +566,146 @@ struct SyncingJournalRepositoryTests {
 
         try await f.repo.updatePhase(.secondHalf, for: journal.id)
         await f.gateway.setUpdateError(CloudGatewayError.transient("offline"))
-        // Remote edit timestamped in the future: newer than the local one.
-        await f.gateway.setFetchQueue(.journals, [Self.remoteJournalPage(
+        // Remote edit timestamped far ahead: previously silent LWW dropped
+        // the local edit; now both sides survive until explicit resolution.
+        let remoteRow = try #require(Self.remoteJournalPage(
             id: journal.id, userId: uid, phase: "half_time_review",
-            version: "2036-01-02T00:00:00+00:00"
-        )])
+            version: "2036-01-02T00:00:00+00:00", revision: 7
+        ).first)
+        await f.gateway.seed(remoteRow)
+        await f.gateway.setFetchQueue(.journals, [[remoteRow]])
         await f.repo.runSyncPass()
 
         let record = try #require(journalRecord(f.container, id: journal.id))
-        #expect(record.currentPhaseRaw == "half_time_review") // remote wins
+        #expect(record.currentPhaseRaw == "second_half") // local content never lost
+        #expect(record.syncState == .conflicted)
+        #expect(record.conflictDetectedAt != nil)
+        let mirrored = try #require(record.conflictRemoteValues)
+        #expect(string(mirrored["currentPhase"]) == "half_time_review")
         #expect(record.baseVersion == "2036-01-02T00:00:00+00:00")
+        #expect(record.baseRevision == 7)
+        // The canonical cloud version stands untouched while conflicted.
+        let stored = try #require(await f.gateway.storedRow(.journals, id: journal.id))
+        #expect(stored.revision == 7)
+        #expect(string(stored.values["currentPhase"]) == "half_time_review")
+
+        // Resolving toward the remote adopts it locally — no cloud write.
+        try await f.repo.resolveConflict(id: journal.id, table: .journals, keeping: .remote)
+        #expect(record.currentPhaseRaw == "half_time_review")
+        #expect(record.syncState == .synced)
+        #expect(record.conflictTheirsJSON == nil)
+        #expect(record.baseRevision == 7)
+        #expect(await f.gateway.updateCalls.filter { $0.table == .journals }.count == 1) // only the failed push
+    }
+
+    // MARK: Conflict preservation (two-device regressions)
+
+    @Test("Regression: a stale edit never overwrites the latest remote version; both sides survive until resolution")
+    func staleEditNeverOverwritesLatestRemote() async throws {
+        let f = try onlineFixture()
+        let journal = try await f.repo.startAnalysis(for: makeMatch())
+        await f.repo.runSyncPass() // revision 1 on the remote
+
+        // Device 1 edits while offline from the push perspective.
+        try await f.repo.updatePhase(.firstHalf, for: journal.id)
+        await f.gateway.setUpdateError(CloudGatewayError.transient("offline"))
+        await f.repo.runSyncPass() // push fails; the edit stays queued
+
+        // Device 2 lands two newer versions in the meantime.
+        await f.gateway.setUpdateError(nil)
+        await f.gateway.simulateRemoteEdit(
+            table: .journals, id: journal.id, updatedAt: "2026-01-05T12:30:00+00:00"
+        )
+        await f.gateway.simulateRemoteEdit(
+            table: .journals, id: journal.id, updatedAt: "2026-01-05T12:45:00+00:00"
+        )
+
+        f.clock.date = f.clock.date.addingTimeInterval(60) // clear backoff window
+        await f.repo.runSyncPass()
+
+        let record = try #require(journalRecord(f.container, id: journal.id))
+        // Every attempt was revision-guarded on this device's stale base
+        // (one rejected by the offline error, one by the concurrency
+        // guard) — never unguarded, never a blind retry over rev 2 or 3.
+        let updates = await f.gateway.updateCalls.filter { $0.table == .journals }
+        #expect(updates.allSatisfy { $0.base == 1 })
+        #expect(record.syncState == .conflicted)
+        #expect(record.currentPhaseRaw == "first_half") // stale edit preserved
+        #expect(record.baseRevision == 3) // latest remote adopted as canonical base
+        let stored = try #require(await f.gateway.storedRow(.journals, id: journal.id))
+        #expect(stored.revision == 3) // latest remote version untouched
+
+        // Explicit resolution toward the local copy lands on top of rev 3.
+        try await f.repo.resolveConflict(id: journal.id, table: .journals, keeping: .local)
+        #expect(record.syncState == .synced)
+        #expect(record.conflictTheirsJSON == nil)
+        let healed = try #require(await f.gateway.storedRow(.journals, id: journal.id))
+        #expect(healed.revision == 4)
+        #expect(string(healed.values["currentPhase"]) == "first_half")
+    }
+
+    @Test("A newer cloud version observed while conflicted refreshes the mirror without losing the local copy")
+    func pullWhileConflictedRefreshesMirror() async throws {
+        let f = try onlineFixture()
+        let uid = try #require(f.auth.userID)
+        let journal = try await f.repo.startAnalysis(for: makeMatch())
+        await f.repo.runSyncPass()
+
+        try await f.repo.updatePhase(.secondHalf, for: journal.id)
+        await f.gateway.setUpdateError(CloudGatewayError.transient("offline"))
+        await f.repo.runSyncPass() // edit stays queued
+
+        let first = try #require(Self.remoteJournalPage(
+            id: journal.id, userId: uid, phase: "half_time_review",
+            version: "2036-01-02T00:00:00+00:00", revision: 7
+        ).first)
+        await f.gateway.setFetchQueue(.journals, [[first]])
+        await f.repo.runSyncPass()
+        #expect(journalRecord(f.container, id: journal.id)?.syncState == .conflicted)
+
+        // The cloud moves again while the conflict waits.
+        let second = try #require(Self.remoteJournalPage(
+            id: journal.id, userId: uid, phase: "post_match_review",
+            version: "2036-02-02T00:00:00+00:00", revision: 9
+        ).first)
+        await f.gateway.setFetchQueue(.journals, [[second]])
+        await f.repo.runSyncPass()
+
+        let record = try #require(journalRecord(f.container, id: journal.id))
+        #expect(record.syncState == .conflicted)
+        #expect(record.currentPhaseRaw == "second_half") // preserved copy intact
+        let mirrored = try #require(record.conflictRemoteValues)
+        #expect(string(mirrored["currentPhase"]) == "post_match_review") // refreshed mirror
+        #expect(record.baseVersion == "2036-02-02T00:00:00+00:00")
+        #expect(record.baseRevision == 9) // newest cloud version is the guard base
+    }
+
+    @Test("A fresh local edit on a conflicted row re-queues it; the accepted push ends the conflict")
+    func newEditOnConflictedRowHealsOnPush() async throws {
+        let f = try onlineFixture()
+        let journal = try await f.repo.startAnalysis(for: makeMatch())
+        await f.repo.runSyncPass()
+
+        try await f.repo.updatePhase(.firstHalf, for: journal.id)
+        await f.gateway.simulateRemoteEdit(table: .journals, id: journal.id)
+        await f.repo.runSyncPass()
+        let record = try #require(journalRecord(f.container, id: journal.id))
+        #expect(record.syncState == .conflicted)
+
+        // The user keeps working on this device: the row re-enters the
+        // queue; the cloud mirror survives until the push is accepted.
+        try await f.repo.updatePhase(.halfTimeReview, for: journal.id)
+        #expect(record.syncState == .pending)
+        #expect(record.conflictTheirsJSON != nil)
+
+        await f.repo.runSyncPass() // guarded push against the adopted revision
+        #expect(record.syncState == .synced)
+        #expect(record.currentPhaseRaw == "half_time_review")
+        #expect(record.conflictTheirsJSON == nil) // accepted version ends the conflict
+        #expect(record.conflictDetectedAt == nil)
+        #expect(record.lastSyncError == nil)
+        let stored = try #require(await f.gateway.storedRow(.journals, id: journal.id))
+        #expect(string(stored.values["currentPhase"]) == "half_time_review")
     }
 
     // MARK: Tombstones: deletes, resurrection rule, restores

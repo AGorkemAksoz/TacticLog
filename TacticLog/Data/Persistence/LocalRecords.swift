@@ -44,6 +44,11 @@ final class JournalRecord {
     /// An explicit restore is queued: the next push may clear a remote
     /// tombstone. Ordinary updates never resurrect deleted rows.
     var pendingReactivation = false
+    /// JSON-encoded remote row values captured when a revision conflict was
+    /// detected; the record keeps its local content until explicit resolution.
+    var conflictTheirsJSON: String?
+    /// When the conflict was detected.
+    var conflictDetectedAt: Date?
 
     init(
         id: UUID,
@@ -95,6 +100,11 @@ final class NoteRecord {
     /// An explicit restore is queued: the next push may clear a remote
     /// tombstone. Ordinary updates never resurrect deleted rows.
     var pendingReactivation = false
+    /// JSON-encoded remote row values captured when a revision conflict was
+    /// detected; the record keeps its local content until explicit resolution.
+    var conflictTheirsJSON: String?
+    /// When the conflict was detected.
+    var conflictDetectedAt: Date?
 
     init(
         id: UUID,
@@ -147,6 +157,11 @@ final class SnapshotRecord {
     /// An explicit restore is queued: the next push may clear a remote
     /// tombstone. Ordinary updates never resurrect deleted rows.
     var pendingReactivation = false
+    /// JSON-encoded remote row values captured when a revision conflict was
+    /// detected; the record keeps its local content until explicit resolution.
+    var conflictTheirsJSON: String?
+    /// When the conflict was detected.
+    var conflictDetectedAt: Date?
 
     init(
         id: UUID,
@@ -213,6 +228,11 @@ final class HalfTimeReviewRecord {
     /// An explicit restore is queued: the next push may clear a remote
     /// tombstone. Ordinary updates never resurrect deleted rows.
     var pendingReactivation = false
+    /// JSON-encoded remote row values captured when a revision conflict was
+    /// detected; the record keeps its local content until explicit resolution.
+    var conflictTheirsJSON: String?
+    /// When the conflict was detected.
+    var conflictDetectedAt: Date?
 
     init(
         id: UUID,
@@ -257,6 +277,11 @@ final class PostMatchReviewRecord {
     /// An explicit restore is queued: the next push may clear a remote
     /// tombstone. Ordinary updates never resurrect deleted rows.
     var pendingReactivation = false
+    /// JSON-encoded remote row values captured when a revision conflict was
+    /// detected; the record keeps its local content until explicit resolution.
+    var conflictTheirsJSON: String?
+    /// When the conflict was detected.
+    var conflictDetectedAt: Date?
 
     init(
         id: UUID,
