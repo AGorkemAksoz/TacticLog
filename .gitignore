@@ -18,6 +18,7 @@ Config/Local.xcconfig
 
 # Supabase CLI local state
 .supabase/
+supabase/.temp/
 
 # DB test harness dependencies
 supabase/tests/node_modules/

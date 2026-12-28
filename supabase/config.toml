@@ -3,7 +3,7 @@
 # supabase/migrations are applied with `supabase db push` only after the
 # project is created and `supabase link` is run (authorized separately).
 
-project_id = "tacticlog"
+project_id = "xisiuknfkxrixmizikno"
 
 [api]
 enabled = true
