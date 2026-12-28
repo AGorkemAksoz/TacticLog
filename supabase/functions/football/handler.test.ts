@@ -461,6 +461,24 @@ test("upstream target is fixed: no user-controlled URL, key header only", async 
   assert.equal(call.apiKeyHeader, "SECRET-KEY-123");
 });
 
+test("timezone is sent only on /fixtures (live API rejects it elsewhere)", async () => {
+  const h = await harness();
+  h.provider.responses = [
+    { status: 200, body: h.provider.envelope(leaguesResponse) },
+    { status: 200, body: h.provider.envelope([]) },
+    { status: 200, body: h.provider.envelope([]) },
+  ];
+  await h.invoke(body("leagues", { id: 39, current: "true" }));
+  await h.invoke(body("lineups", { fixture: 123 }));
+  await h.invoke(body("events", { fixture: 123 }));
+  assert.equal(h.provider.calls[0].url.pathname, "/leagues");
+  assert.equal(h.provider.calls[0].url.searchParams.get("timezone"), null);
+  assert.equal(h.provider.calls[1].url.pathname, "/fixtures/lineups");
+  assert.equal(h.provider.calls[1].url.searchParams.get("timezone"), null);
+  assert.equal(h.provider.calls[2].url.pathname, "/fixtures/events");
+  assert.equal(h.provider.calls[2].url.searchParams.get("timezone"), null);
+});
+
 // ---------------------------------------------------------------------------
 // 3. Shared caching
 // ---------------------------------------------------------------------------
