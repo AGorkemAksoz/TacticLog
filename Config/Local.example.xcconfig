@@ -1,6 +1,8 @@
 // Template for Config/Local.xcconfig (the real file is git-ignored).
 //
-// SUPABASE_URL               project URL, e.g. https://abcdefghijklm.supabase.co
+// SUPABASE_URL               project URL. IMPORTANT: escape `//` as `\/\/` —
+//                            xcconfig reads an unescaped `//` as a comment
+//                            (the URL would silently truncate at `https:`).
 // SUPABASE_PUBLISHABLE_KEY   publishable (sb_publishable_…) key; safe for clients
 //
 // When both values are empty the app runs fully offline with mock provider

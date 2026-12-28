@@ -20,6 +20,7 @@
 		2A39999B8A1A30F524752E94 /* CloudSyncGateway.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D6338AD9655A56C5196294A /* CloudSyncGateway.swift */; };
 		2E319A64352E57E5229D4AA2 /* Supabase in Frameworks */ = {isa = PBXBuildFile; productRef = 54DC4BEAB78E7284B75D1A47 /* Supabase */; };
 		3DF1714444BCA50605857CAA /* APIFootballDTOs.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C5AC4D97EB8038871BD34CD /* APIFootballDTOs.swift */; };
+		3EB896EC871FF9934CE0690B /* LiveIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 05AD94A5E7C3A9C154975288 /* LiveIntegrationTests.swift */; };
 		3FAD9790623DF401A70A01A4 /* FootballProxy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 47BE172E3BAE40D48B443173 /* FootballProxy.swift */; };
 		476938732A20625ACBA7D0A8 /* MatchStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = 108063F9884A630BC031CCA1 /* MatchStatus.swift */; };
 		48136F82C6C9E4FB222DDF32 /* MatchRoomView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 344B96CCF15F9921842E40A1 /* MatchRoomView.swift */; };
@@ -44,6 +45,7 @@
 		8A31F031542D74DE70BE5F1A /* LocalRecords.swift in Sources */ = {isa = PBXBuildFile; fileRef = 16E38FB484A20D99897D6233 /* LocalRecords.swift */; };
 		9016D939D777CADC4B050514 /* MatchesRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66277DAC4E643C7E3E320787 /* MatchesRootView.swift */; };
 		93C097B12A2F00BE23FF2113 /* SupabaseConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = BAF37F8E3604546CE5EB4DE6 /* SupabaseConfig.swift */; };
+		94B2368DB1417E247C1D339D /* CloudGatewayKeyCodecTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96C077515884E827DAED737A /* CloudGatewayKeyCodecTests.swift */; };
 		956C55FAC65C83528925F21B /* Inter-LICENSE.txt in Resources */ = {isa = PBXBuildFile; fileRef = BD0EA6A731659A11F8763B74 /* Inter-LICENSE.txt */; };
 		A0441C2B3E7A8D36618B9C23 /* SyncingJournalRepositoryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5383ECFB1CB9C90112B397A3 /* SyncingJournalRepositoryTests.swift */; };
 		A23393A8C58FC3EFBBCBE944 /* SyncRecordMapping.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1EFB42915C3F262BB9FCE2B3 /* SyncRecordMapping.swift */; };
@@ -88,6 +90,7 @@
 /* Begin PBXFileReference section */
 		03455FE256AB517260A1E7A7 /* Local.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Local.xcconfig; sourceTree = "<group>"; };
 		0376156EBA24040D6EFE69B5 /* AuthCoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthCoreTests.swift; sourceTree = "<group>"; };
+		05AD94A5E7C3A9C154975288 /* LiveIntegrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveIntegrationTests.swift; sourceTree = "<group>"; };
 		0877AF347A2BBDF0F0538148 /* MatchCardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MatchCardView.swift; sourceTree = "<group>"; };
 		0D419A3B6C1778AFBCC491E4 /* Inter-SemiBold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Inter-SemiBold.ttf"; sourceTree = "<group>"; };
 		108063F9884A630BC031CCA1 /* MatchStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MatchStatus.swift; sourceTree = "<group>"; };
@@ -129,6 +132,7 @@
 		8D2594CCCA87C61EBECEC51C /* SnapshotAndTimelineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnapshotAndTimelineTests.swift; sourceTree = "<group>"; };
 		92C03E774B1D8AC7C216CF6C /* Inter-Bold.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Inter-Bold.ttf"; sourceTree = "<group>"; };
 		956BA309EC43B03A06D507A2 /* JournalRepository.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JournalRepository.swift; sourceTree = "<group>"; };
+		96C077515884E827DAED737A /* CloudGatewayKeyCodecTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudGatewayKeyCodecTests.swift; sourceTree = "<group>"; };
 		A7ABE908B325C90FB5ED73EA /* TacticLogApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TacticLogApp.swift; sourceTree = "<group>"; };
 		B3174CCE807EA45120F7261C /* LocalJournalRepositoryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalJournalRepositoryTests.swift; sourceTree = "<group>"; };
 		B3D60FEFD2AA53955D8CD082 /* ProfileRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileRootView.swift; sourceTree = "<group>"; };
@@ -203,7 +207,9 @@
 			isa = PBXGroup;
 			children = (
 				0376156EBA24040D6EFE69B5 /* AuthCoreTests.swift */,
+				96C077515884E827DAED737A /* CloudGatewayKeyCodecTests.swift */,
 				30B45D38341731648AFACF6D /* DomainModelTests.swift */,
+				05AD94A5E7C3A9C154975288 /* LiveIntegrationTests.swift */,
 				B3174CCE807EA45120F7261C /* LocalJournalRepositoryTests.swift */,
 				339440214A922BA7EE1433E6 /* RemoteMatchProviderTests.swift */,
 				8D2594CCCA87C61EBECEC51C /* SnapshotAndTimelineTests.swift */,
@@ -612,7 +618,9 @@
 			buildActionMask = 2147483647;
 			files = (
 				AEC68D548205BD945D9C6A16 /* AuthCoreTests.swift in Sources */,
+				94B2368DB1417E247C1D339D /* CloudGatewayKeyCodecTests.swift in Sources */,
 				DF245A6D524C2CC4C9F99F00 /* DomainModelTests.swift in Sources */,
+				3EB896EC871FF9934CE0690B /* LiveIntegrationTests.swift in Sources */,
 				B5AD3C41E3A1C54D8B4B4383 /* LocalJournalRepositoryTests.swift in Sources */,
 				200EFCCF137CE9AE36E3529D /* RemoteMatchProviderTests.swift in Sources */,
 				061BD63AFFFA9AADABAFDD1E /* SnapshotAndTimelineTests.swift in Sources */,

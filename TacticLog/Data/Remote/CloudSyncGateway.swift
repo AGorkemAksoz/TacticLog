@@ -118,7 +118,7 @@ struct SupabaseCloudGateway: CloudSyncGateway {
     func insert(table: CloudTable, id: UUID, values: [String: JSONValue]) async throws -> CloudMutationResult {
         do {
             let rows: [[String: JSONValue]] = try await client.from(table.rawValue)
-                .insert(values, returning: .representation)
+                .insert(Self.toColumnKeys(values), returning: .representation)
                 .execute()
                 .value
             let row = rows.first.flatMap { Self.row(from: $0, table: table) }
@@ -137,7 +137,7 @@ struct SupabaseCloudGateway: CloudSyncGateway {
         table: CloudTable, id: UUID, values: [String: JSONValue], baseRevision: Int?
     ) async throws -> CloudMutationResult {
         var query = try client.from(table.rawValue)
-            .update(values, returning: .representation)
+            .update(Self.toColumnKeys(values), returning: .representation)
             .eq("id", value: id.uuidString)
         if let baseRevision {
             query = query.eq("revision", value: String(baseRevision))
@@ -172,7 +172,47 @@ struct SupabaseCloudGateway: CloudSyncGateway {
 
     // MARK: Mapping
 
+    /// supabase-swift's PostgREST layer passes dictionary keys through as
+    /// column names verbatim (no key strategies), but the app layer speaks
+    /// camelCase throughout. Translate at this boundary only; nested jsonb
+    /// payloads are left untouched.
+    static func toColumnKeys(_ values: [String: JSONValue]) -> [String: JSONValue] {
+        var out: [String: JSONValue] = [:]
+        for (key, value) in values {
+            var snake = ""
+            for character in key {
+                if character.isUppercase {
+                    snake.append("_")
+                    snake.append(Character(character.lowercased()))
+                } else {
+                    snake.append(character)
+                }
+            }
+            out[snake] = value
+        }
+        return out
+    }
+
+    static func toAppKeys(_ row: [String: JSONValue]) -> [String: JSONValue] {
+        var out: [String: JSONValue] = [:]
+        for (key, value) in row {
+            var camel = ""
+            var uppercaseNext = false
+            for character in key {
+                if character == "_" {
+                    uppercaseNext = true
+                } else {
+                    camel.append(uppercaseNext ? Character(character.uppercased()) : character)
+                    uppercaseNext = false
+                }
+            }
+            out[camel] = value
+        }
+        return out
+    }
+
     private static func row(from columns: [String: JSONValue], table: CloudTable) -> CloudRow? {
+        let columns = toAppKeys(columns)
         guard
             let idText = string(columns["id"]),
             let id = UUID(uuidString: idText),

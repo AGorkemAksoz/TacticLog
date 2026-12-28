@@ -3,11 +3,27 @@ import Foundation
 @testable import TacticLog
 
 struct SupabaseConfigTests {
-    @Test("Missing or empty bundle values produce no config")
+    @Test("Missing, empty or truncated bundle values produce no config")
     func emptyBundleValues() {
-        // The test host builds with an empty Config/Local.xcconfig, so the
-        // Info.plist placeholders resolve to empty strings.
-        #expect(SupabaseConfig.fromBundle == nil)
+        // A `//`-commented xcconfig truncates the URL at `https:`; anything
+        // non-https must count as "no credentials" so the app falls back to
+        // the mock provider instead of failing every request.
+        #expect(SupabaseConfig.parse(url: nil, key: nil) == nil)
+        #expect(SupabaseConfig.parse(url: "", key: "") == nil)
+        #expect(SupabaseConfig.parse(url: "  ", key: "sb_publishable_x") == nil)
+        #expect(SupabaseConfig.parse(url: "\"https:", key: "sb_publishable_x") == nil)
+        #expect(SupabaseConfig.parse(url: "https://x.supabase.co", key: nil) == nil)
+        #expect(SupabaseConfig.parse(url: "http://x.supabase.co", key: "sb_publishable_x") == nil)
+    }
+
+    @Test("Valid values parse, tolerating quotes and whitespace")
+    func validValuesParse() {
+        let config = SupabaseConfig.parse(
+            url: " \"https://xyz.supabase.co\" \n",
+            key: "sb_publishable_abc"
+        )
+        #expect(config?.url == URL(string: "https://xyz.supabase.co"))
+        #expect(config?.publishableKey == "sb_publishable_abc")
     }
 
     @Test("Config equality compares both fields")

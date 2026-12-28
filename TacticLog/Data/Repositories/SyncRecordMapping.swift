@@ -2,11 +2,10 @@ import Foundation
 
 // Column mapping between SwiftData local records and PostgREST payloads.
 //
-// Keys are camelCase: the supabase-swift codec converts request keys to
-// snake_case columns and response keys back to camelCase symmetrically, so
-// nested jsonb payloads (match snapshots, board payloads, player refs)
-// round-trip unchanged. Server-managed columns (`updated_at`, trigger
-// counters) are never sent.
+// Keys are camelCase; `SupabaseCloudGateway` translates them to snake_case
+// column names on the wire and back on responses (supabase-swift's PostgREST
+// layer performs no key conversion itself). Nested jsonb payloads (match
+// snapshots, board payloads, player refs) pass through untouched.
 
 extension SyncingJournalRepository {
     // MARK: Push payloads
