@@ -20,6 +20,9 @@ struct RemoteMatchProvider: MatchProviding {
     /// to the provider, which live-verified interprets `date` in exactly
     /// that timezone, so one `date` query answers one calendar day here.
     let timeZone: TimeZone
+    /// Clock for the plan-window computation — injected in tests so the
+    /// rolling free-plan window is deterministic.
+    let now: @Sendable () -> Date
     /// Ensures a Supabase session exists (anonymous is fine). Injected so
     /// the provider stays testable without an auth stack.
     let ensureSession: @Sendable () async -> Void
@@ -27,11 +30,35 @@ struct RemoteMatchProvider: MatchProviding {
     init(
         transport: any FootballProxyTransport,
         timeZone: TimeZone = .current,
+        now: @escaping @Sendable () -> Date = { Date() },
         ensureSession: @escaping @Sendable () async -> Void = {}
     ) {
         self.transport = transport
         self.timeZone = timeZone
+        self.now = now
         self.ensureSession = ensureSession
+    }
+
+    // MARK: - Provider plan window
+
+    /// Live-verified free-plan limitation: `fixtures?date=` is answered only
+    /// for a rolling window of **today ±1 day** (outside it the provider
+    /// rejects the query with "try from <d1> to <d2>"). Exposed so the
+    /// Matches UI can state the limitation up front instead of burning a
+    /// request on a day that cannot be answered.
+    var supportedDateRange: DateInterval? {
+        Self.freePlanDateRange(now: now(), timeZone: timeZone)
+    }
+
+    /// The free plan's rolling window as a `[today-1, today+2)` interval in
+    /// `timeZone` — shared by the provider and the view model's checks.
+    static func freePlanDateRange(now: Date, timeZone: TimeZone) -> DateInterval {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let today = calendar.startOfDay(for: now)
+        let start = calendar.date(byAdding: .day, value: -1, to: today) ?? today
+        let end = calendar.date(byAdding: .day, value: 2, to: today) ?? today
+        return DateInterval(start: start, end: end)
     }
 
     // MARK: - MatchProviding

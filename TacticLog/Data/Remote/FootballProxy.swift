@@ -39,6 +39,14 @@ enum ProxyErrorMapper {
         switch code {
         case "rate_limited":
             return .rateLimited
+        case "provider_error":
+            // The free plan answers out-of-window date queries with
+            // "try from <d1> to <d2>" — a deterministic plan restriction,
+            // surfaced as its own case so the UI explains it precisely.
+            if let message, message.contains("try from ") {
+                return .dateOutsideProviderWindow(detail: message)
+            }
+            return .unavailable
         default:
             // unauthorized / quota_exhausted / provider_* / internal all mean
             // "no data right now"; the offline mock keeps the UI useful.

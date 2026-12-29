@@ -23,7 +23,7 @@ struct MatchesRootView: View {
         }
         .task {
             if viewModel == nil {
-                viewModel = MatchesViewModel(
+                let created = MatchesViewModel(
                     provider: environment.matchProvider,
                     journalRepository: environment.journalRepository
                 )
@@ -33,16 +33,19 @@ struct MatchesRootView: View {
                 // in a simulator without a touch driver. Never set in
                 // normal runs, so the shipped behaviour is untouched.
                 if let offset = ProcessInfo.processInfo.environment["TL_TEST_DAY_OFFSET"],
-                   let days = Int(offset) {
-                    viewModel?.selectedDate = Calendar.current.date(
-                        byAdding: .day, value: days, to: .now) ?? .now
+                   let days = Int(offset),
+                   let shifted = Calendar.current.date(byAdding: .day, value: days, to: .now) {
+                    created.selectedDate = shifted
                 }
                 if let filter = ProcessInfo.processInfo.environment["TL_TEST_FILTER"],
                    let status = MatchesViewModel.StatusFilter(rawValue: filter.capitalized) {
-                    viewModel?.statusFilter = status
+                    created.statusFilter = status
                 }
                 #endif
-                await viewModel?.load()
+                viewModel = created
+                // The load itself runs exclusively through MatchesContentView's
+                // `.task(id: queryIdentity)` — one lifecycle trigger, no
+                // duplicate first requests.
             }
         }
     }
@@ -70,6 +73,12 @@ private struct MatchesContentView: View {
         .background(TLColor.background)
         .navigationTitle("Matches")
         .navigationBarTitleDisplayMode(.inline)
+        // The single load trigger: SwiftUI cancels the in-flight request the
+        // moment the identity (selected day) changes and starts the new one,
+        // so rapid navigation cannot interleave stale responses.
+        .task(id: viewModel.queryIdentity) {
+            await viewModel.load()
+        }
         .refreshable { await viewModel.load() }
     }
 
@@ -137,6 +146,17 @@ private struct MatchesContentView: View {
                 Text(viewModel.selectedDate, format: .dateTime.weekday(.abbreviated).day().month(.abbreviated))
                     .font(TLFont.captionMedium)
                     .foregroundStyle(TLColor.textPrimary)
+                // The selected day is always explicit; today keeps its own
+                // marker in the screen header. Once navigated away, a compact
+                // action brings the user back in one tap.
+                if !viewModel.isViewingToday {
+                    Button("Today") {
+                        viewModel.goToToday()
+                    }
+                    .font(TLFont.captionMedium)
+                    .foregroundStyle(TLColor.primary)
+                    .accessibilityLabel("Jump to today")
+                }
             }
             Spacer()
             Button {
@@ -159,23 +179,47 @@ private struct MatchesContentView: View {
 
     @ViewBuilder
     private var matchList: some View {
-        if let errorMessage = viewModel.errorMessage {
+        switch viewModel.phase {
+        case .loading:
+            ProgressView()
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, TLSpacing.xl)
+        case .dateUnavailable(let message):
+            TLEmptyState(
+                systemImage: "calendar.badge.exclamationmark",
+                title: "No data for this date",
+                message: message,
+                actionTitle: viewModel.isViewingToday ? nil : "Today"
+            ) {
+                viewModel.goToToday()
+            }
+        case .failed(let message):
             TLEmptyState(
                 systemImage: "wifi.exclamationmark",
                 title: "Something went wrong",
-                message: errorMessage,
+                message: message,
                 actionTitle: "Retry"
             ) {
+                // Retries exactly the selected date (load() binds to the
+                // current query identity).
                 Task { await viewModel.load() }
             }
-        } else if viewModel.visibleMatches.isEmpty {
+        case .empty:
             TLEmptyState(
                 systemImage: "sportscourt",
                 title: "No matches",
                 message: "No fixtures match the current filters."
             )
-        } else {
-            LazyVStack(spacing: TLSpacing.sm) {
+        case .loaded:
+            if viewModel.visibleMatches.isEmpty {
+                // Data exists for the day but the client-side filters hide it.
+                TLEmptyState(
+                    systemImage: "sportscourt",
+                    title: "No matches",
+                    message: "No fixtures match the current filters."
+                )
+            } else {
+                LazyVStack(spacing: TLSpacing.sm) {
                 ForEach(viewModel.visibleMatches) { match in
                     NavigationLink(value: match) {
                         MatchCardView(
@@ -187,6 +231,7 @@ private struct MatchesContentView: View {
                     }
                     .buttonStyle(.plain)
                 }
+            }
             }
         }
     }

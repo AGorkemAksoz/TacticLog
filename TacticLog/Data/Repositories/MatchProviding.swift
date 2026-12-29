@@ -17,9 +17,24 @@ protocol MatchProviding: Sendable {
     func match(fixtureID: Int) async throws -> FootballMatch?
     func lineups(fixtureID: Int) async throws -> MatchLineups?
     func events(fixtureID: Int) async throws -> [MatchEvent]
+
+    /// The interval of dates this provider can answer, or `nil` when it has
+    /// no known date restriction. The live provider reports the provider
+    /// plan's rolling fixture window so the UI can show an explicit
+    /// date-unavailable state instead of firing doomed requests.
+    var supportedDateRange: DateInterval? { get }
 }
 
-enum MatchProviderError: Error {
+extension MatchProviding {
+    var supportedDateRange: DateInterval? { nil }
+}
+
+enum MatchProviderError: Error, Equatable {
     case rateLimited
     case unavailable
+    /// The plan behind the provider only serves a limited rolling window of
+    /// dates and the requested day sits outside it. This is a deterministic
+    /// plan limitation, not a network failure: retrying the same date now
+    /// would fail identically.
+    case dateOutsideProviderWindow(detail: String?)
 }
