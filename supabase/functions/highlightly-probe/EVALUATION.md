@@ -250,3 +250,56 @@ code, ids) with no credential material, per existing logging hygiene.
   touched.**
 - Existing suites re-run after the spike (see commit below): Swift offline
   suite and Deno handler tests still green.
+
+---
+
+# Addendum: Fri/Sat/Sun availability investigation (2026-12-29, follow-up)
+
+Question: fixtures appear for Wed/Thu but not Fri/Sat/Sun — plan restriction or
+bug? 25 additional probe requests (quota 68 → 41), app untouched.
+
+## Provider matrix (Highlightly, `leagueId+date` + date-only, Europe/Istanbul)
+
+| Date | PL 33973 | SL 173537 | UCL 2486 | date-only totalCount |
+| --- | --- | --- | --- | --- |
+| 2026-12-30 Wed | **7** | 0 | 0 | 67 |
+| 2026-12-31 Thu | 0 (true — no PL round) | 0 | 0 | 36 (other leagues served ⇒ not restricted) |
+| 2027-01-01 Fri | **1** (Leeds–Everton 20:00Z) | 0 | 0 | 99 |
+| 2027-01-02 Sat | **7** | 0 | 0 | 189 (100+89 over 2 pages) |
+| 2027-01-03 Sun | **2** (Chelsea–Newcastle 14:00Z, Man City–Tottenham 16:30Z) | 0 | 0 | 146 (100+46 over 2 pages) |
+
+- Every response: HTTP 200, `plan.tier=BASIC`, "All data available", no
+  restriction of any kind. Fri/Sat/Sun PL fixtures **exist at the provider**.
+- SL zeros are the real winter break — SL resumes 2027-01-15/16 (probed:
+  Gaziantep–Galatasaray, Fenerbahçe–Amed …). UCL zeros are real: MD7 is
+  2027-01-19 (probed: 9 fixtures that day).
+
+## Pagination finding (real trap, not yet in app code)
+
+`leagueId+date` Jan 2 PL returned **7**, but the date-only page 1 (100/189)
+contained only **6** — Brighton–Man Utd (12:30Z) was on **page 2**, after
+17:30Z matches ⇒ HL ordering is *not* reliably date-ascending. Any future
+HL integration must either prefer `leagueId+date` per competition (small,
+single-page) or page until `offset + returned >= totalCount` and de-dupe by id.
+
+## Layer comparison (app path = API-Football only until integration)
+
+- **B (Edge Function)**: Dec 30 → 7 PL fixtures, identical to HL. Dec 31 →
+  Jan 3 → AF error `"Free plans do not have access to this date, try from
+  2026-12-28 to 2026-12-30."` — the gap is the **API-Football free-plan date
+  window**, not HL.
+- **C (app)**: `RemoteMatchProvider.freePlanDateRange` = `[today-1, today+2)`
+  gates dates locally; Jan 2 shows the explicit "No data for this date /
+  rolling window Mon, Dec 28 – Wed, Dec 30" state (screenshot
+  `tl_inv_jan2_app.png`), Dec 30 shows the 7 PL fixtures
+  (`tl_inv_dec30_app.png`). Nothing is silently dropped by mapping,
+  timezone or client filtering.
+- **Cache**: provider errors are never cached (double-call re-hit upstream);
+  successful-empty `fixtures` responses cache ≤10 min (scheduled TTL 600 s);
+  the HL probe has no cache at all — no stale-empty effect found.
+
+**Verdict**: missing Fri/Sat/Sun fixtures = API-Football free-plan window
+(by-design, surfaced as a restriction state), *not* a Highlightly restriction,
+not pagination (yet), not league mapping, not timezone, not an app bug. HL
+covers all those days and is the fix once integration is approved — with the
+pagination rule above.
