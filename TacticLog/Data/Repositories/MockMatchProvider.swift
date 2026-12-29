@@ -275,13 +275,11 @@ enum MockFootballData {
 struct MockMatchProvider: MatchProviding {
     var simulatedLatency: Duration? = Duration.milliseconds(300)
 
-    func matches(competitionID: Int?, from: Date?, to: Date?) async throws -> [FootballMatch] {
+    func matches(competitionID: Int?, on day: Date) async throws -> [FootballMatch] {
         await simulateLatency()
         return MockFootballData.matches().filter { match in
             if let competitionID, match.competition.id != competitionID { return false }
-            if let from, match.kickoffDate < from { return false }
-            if let to, match.kickoffDate > to { return false }
-            return true
+            return Calendar.current.isDate(match.kickoffDate, inSameDayAs: day)
         }
         .sorted { $0.kickoffDate < $1.kickoffDate }
     }

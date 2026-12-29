@@ -185,7 +185,7 @@ struct LiveProviderTests {
         // plan limit surfaces as a typed MatchProviderError, never a crash.
         do {
             let matches = try await provider.matches(
-                competitionID: 203, from: nil, to: nil)
+                competitionID: 203, on: .now)
             #expect(matches.allSatisfy { $0.competition.id == 203 },
                     "client-side filter keeps only the requested competition")
         } catch let error as MatchProviderError {
@@ -210,7 +210,7 @@ struct LiveProviderTests {
             ensureSession: { await store.ensureAnonymousSession() }
         )
         do {
-            let matches = try await provider.matches(competitionID: nil, from: nil, to: nil)
+            let matches = try await provider.matches(competitionID: nil, on: .now)
             let enabled = Set(CompetitionConfig.enabled.map(\.providerLeagueID))
             #expect(matches.allSatisfy { enabled.contains($0.competition.id) },
                     "only the app's competitions surface from the mixed-league day")

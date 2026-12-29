@@ -12,8 +12,11 @@ struct MatchLineups: Hashable {
 /// Supabase Edge Functions in Milestone 2). The mock implementation lets
 /// all UI work proceed without network access.
 protocol MatchProviding: Sendable {
-    /// Fixtures for an optional competition filter around the given dates.
-    func matches(competitionID: Int?, from: Date?, to: Date?) async throws -> [FootballMatch]
+    /// Fixtures kicking off on exactly one local calendar day, filtered to
+    /// the optional competition (or, when nil, to the app's enabled
+    /// competitions). Providers never fan out into ranges or neighboring
+    /// days: one requested day answers one day.
+    func matches(competitionID: Int?, on day: Date) async throws -> [FootballMatch]
     func match(fixtureID: Int) async throws -> FootballMatch?
     func lineups(fixtureID: Int) async throws -> MatchLineups?
     func events(fixtureID: Int) async throws -> [MatchEvent]

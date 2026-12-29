@@ -13,7 +13,7 @@ struct MatchesViewModelFilterTests {
         let fixtures: [FootballMatch]
         var error: (any Error)?
 
-        func matches(competitionID: Int?, from: Date?, to: Date?) async throws -> [FootballMatch] {
+        func matches(competitionID: Int?, on day: Date) async throws -> [FootballMatch] {
             if let error { throw error }
             return fixtures
         }
@@ -153,18 +153,15 @@ struct MatchesViewModelFilterTests {
 
 /// Selected-day wiring: the day stepper in MatchesRootView changes
 /// `selectedDate`, and every load must ask the provider for exactly the
-/// selected local calendar day — the adjacent-day bug lived in what the
-/// VM sends here combined with what the provider filters. Loads are driven
-/// explicitly here the way `.task(id: queryIdentity)` drives them in the
-/// view.
+/// selected local calendar day — one request, that day only, never a
+/// range or a neighboring day. Loads are driven explicitly here the way
+/// `.task(id: queryIdentity)` drives them in the view.
 @MainActor
 struct MatchesViewModelDateQueryTests {
     private actor RecordingProvider: MatchProviding {
-        private(set) var queries: [(from: Date?, to: Date?)] = []
-        func matches(competitionID: Int?, from: Date?, to: Date?) async throws
-            -> [FootballMatch]
-        {
-            queries.append((from, to))
+        private(set) var queriedDays: [Date] = []
+        func matches(competitionID: Int?, on day: Date) async throws -> [FootballMatch] {
+            queriedDays.append(day)
             return []
         }
         func match(fixtureID: Int) async throws -> FootballMatch? { nil }
@@ -172,7 +169,7 @@ struct MatchesViewModelDateQueryTests {
         func events(fixtureID: Int) async throws -> [MatchEvent] { [] }
     }
 
-    @Test("loading queries exactly the selected local day and follows the stepper")
+    @Test("each selected date triggers exactly one request for that date and never a neighbor")
     func selectedDayWindow() async throws {
         let provider = RecordingProvider()
         let viewModel = MatchesViewModel(
@@ -189,28 +186,32 @@ struct MatchesViewModelDateQueryTests {
             from: DateComponents(year: 2026, month: 12, day: 29, hour: 14))!
         viewModel.selectedDate = tuesday
         await viewModel.load()
-        let tuesdayQuery = try #require(await provider.queries.last)
-        #expect(tuesdayQuery.from == calendar.startOfDay(for: tuesday),
-                "the query opens at the selected day's local midnight")
-        let daySeconds = try #require(tuesdayQuery.to).timeIntervalSince(tuesdayQuery.from!)
-        #expect(daySeconds <= 86_400,
-                "the query window never crosses into the next local day")
 
-        // Day stepper: next day must re-query with the next day's window.
+        // Exactly one request, for Tuesday's local midnight — no Monday,
+        // no Wednesday, no window.
+        var days = await provider.queriedDays
+        #expect(days.count == 1, "selecting a date fires exactly one provider request")
+        #expect(days.first == calendar.startOfDay(for: tuesday),
+                "the request names the selected day's local midnight")
+
+        // Tuesday → Wednesday → Thursday: one further request each, each
+        // naming only that new day.
         let wednesday = calendar.date(byAdding: .day, value: 1, to: tuesday)!
         viewModel.selectedDate = wednesday
         await viewModel.load()
-        let wednesdayQuery = try #require(await provider.queries.last)
-        let dayGap = calendar.dateComponents(
-            [.day], from: tuesdayQuery.from!, to: wednesdayQuery.from!).day
-        #expect(dayGap == 1, "the stepper shifts the queried window by exactly one local day")
+        let thursday = calendar.date(byAdding: .day, value: 1, to: wednesday)!
+        viewModel.selectedDate = thursday
+        await viewModel.load()
 
-        // Independent entries per day: the two queries named two distinct
-        // windows, so neither provider nor cache can answer one from the
-        // other.
-        let queries = await provider.queries
-        #expect(queries.count == 2)
-        #expect(queries[0].from != queries[1].from)
+        days = await provider.queriedDays
+        #expect(days.count == 3, "one request per selected date, three selections in all")
+        #expect(days[1] == calendar.startOfDay(for: wednesday))
+        #expect(days[2] == calendar.startOfDay(for: thursday))
+        #expect(Set(days) == Set([
+            calendar.startOfDay(for: tuesday),
+            calendar.startOfDay(for: wednesday),
+            calendar.startOfDay(for: thursday),
+        ]), "no neighboring date was ever queried")
     }
 
     nonisolated static func isolatedDefaults() -> UserDefaults {
@@ -269,7 +270,7 @@ private actor ScriptedProvider: MatchProviding {
         var error: (any Error)?
     }
 
-    private(set) var queries: [(from: Date, to: Date)] = []
+    private(set) var queriedDays: [Date] = []
     private(set) var cancelledDays: [String] = []
     private var responses: [String: Response] = [:]
     private var defaultResponse = Response()
@@ -277,14 +278,14 @@ private actor ScriptedProvider: MatchProviding {
     func setResponse(_ response: Response, forDay day: String) { responses[day] = response }
     func setDefault(_ response: Response) { defaultResponse = response }
 
-    func matches(competitionID: Int?, from: Date?, to: Date?) async throws -> [FootballMatch] {
-        let day = Self.dayString(from ?? .now)
-        queries.append((from ?? .now, to ?? .now))
-        let response = responses[day] ?? defaultResponse
+    func matches(competitionID: Int?, on day: Date) async throws -> [FootballMatch] {
+        let dayKey = Self.dayString(day)
+        queriedDays.append(day)
+        let response = responses[dayKey] ?? defaultResponse
         do {
             try await Task.sleep(nanoseconds: response.delayNanoseconds)
         } catch {
-            cancelledDays.append(day)
+            cancelledDays.append(dayKey)
             throw error
         }
         if let error = response.error { throw error }
@@ -318,9 +319,9 @@ private actor WindowedProvider: MatchProviding {
 
     nonisolated var supportedDateRange: DateInterval? { window }
 
-    func matches(competitionID: Int?, from: Date?, to: Date?) async throws -> [FootballMatch] {
+    func matches(competitionID: Int?, on day: Date) async throws -> [FootballMatch] {
         queryCount += 1
-        if rejectOutsideWindow, !window.contains(from ?? .now) {
+        if rejectOutsideWindow, !window.contains(day) {
             throw MatchProviderError.dateOutsideProviderWindow(detail: "try from … to …")
         }
         return []
@@ -556,8 +557,8 @@ struct MatchesViewModelLifecycleTests {
         async let a: Void = viewModel.load()
         async let b: Void = viewModel.load()
         _ = await (a, b)
-        let queries = await provider.queries.count
-        #expect(queries == 1, "duplicate triggers for one day make one request")
+        let requests = await provider.queriedDays.count
+        #expect(requests == 1, "duplicate triggers for one day make one request")
         #expect(viewModel.phase == .loaded)
         #expect(viewModel.visibleMatches.count == 1)
     }
@@ -566,7 +567,7 @@ struct MatchesViewModelLifecycleTests {
     @Test("a failing remote provider yields an error state, never mock fixtures")
     func mockDataNeverLeaksIntoRemoteSession() async throws {
         struct AlwaysFailingProvider: MatchProviding {
-            func matches(competitionID: Int?, from: Date?, to: Date?) async throws
+            func matches(competitionID: Int?, on day: Date) async throws
                 -> [FootballMatch] { throw MatchProviderError.unavailable }
             func match(fixtureID: Int) async throws -> FootballMatch? { nil }
             func lineups(fixtureID: Int) async throws -> MatchLineups? { nil }
@@ -662,10 +663,9 @@ struct MatchesViewModelLifecycleTests {
         #expect(viewModel.phase == .failed(message: "Could not load matches. Please try again."))
 
         await viewModel.load() // the Retry button's action
-        let queries = await provider.queries
-        #expect(queries.count == 2)
-        #expect(queries.allSatisfy {
-            Calendar.current.isDate($0.from, inSameDayAs: failedDay)
-        }, "every request — including retries — names only the selected day")
+        let days = await provider.queriedDays
+        #expect(days.count == 2)
+        #expect(Set(days) == [Calendar.current.startOfDay(for: failedDay)],
+                "every request — including retries — names only the selected day")
     }
 }

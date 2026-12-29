@@ -206,11 +206,10 @@ final class MatchesViewModel {
             return
         }
 
-        let calendar = Calendar.current
-        let dayEnd = calendar.date(byAdding: .day, value: 1, to: identity.dayStart) ?? identity.dayStart
+        // Single-day fetch: the provider is asked for exactly this day.
         do {
             async let fetchedMatches = provider.matches(
-                competitionID: nil, from: identity.dayStart, to: dayEnd)
+                competitionID: nil, on: identity.dayStart)
             async let entries = journalRepository.allEntries()
             let result = try await fetchedMatches
             let journalEntries = try await entries
