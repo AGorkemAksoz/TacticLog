@@ -49,6 +49,9 @@ export const HL_SEASON_STALE_USABLE_SECONDS = 7 * 86_400;
 export const HL_SEASON_LOAD_LEASE_SECONDS = 120;
 /** One kickoff-driven refresh per league per this window, at most. */
 export const HL_SEASON_REFRESH_BUDGET_SECONDS = 3600;
+/** After an unsuccessful load (incomplete paging, non-429 failure) new
+ *  loads of that league+season stay blocked for this long. */
+export const HL_SEASON_LOAD_BACKOFF_SECONDS = 30 * 60;
 /** How long a request waits for another instance's in-flight refresh. */
 export const HL_SEASON_WAIT_MS = 2000;
 const HL_SEASON_POLL_MS = 250;
@@ -78,32 +81,51 @@ export function seasonCacheKey(hlLeagueID: number, season: number): string {
   return `${HL_SEASON_PREFIX}${hlLeagueID}:${season}`;
 }
 
+/** Shared backoff marker after an unsuccessful load of a league+season. */
+export function seasonBackoffKey(hlLeagueID: number, season: number): string {
+  return `${seasonCacheKey(hlLeagueID, season)}:backoff`;
+}
+
 // ---------------------------------------------------------------------------
 // Pure decision helpers (unit-tested without I/O)
 // ---------------------------------------------------------------------------
 
 export type SeasonNeed = "none" | "load" | "refresh";
 
-/** Whether a fixture's cached copy may predate its outcome: kickoff has
- *  passed, the copy does not show the match as settled, and the copy was
- *  fetched before the estimated final whistle. */
-function kickoffWatchNeeded(entry: HLSeasonEntry, nowMs: number): boolean {
+/** The requested local calendar day, in epoch ms. */
+export interface DayBounds {
+  startMs: number;
+  endMs: number;
+}
+
+/** Whether a fixture inside the requested day may predate its outcome:
+ *  kickoff has passed, the copy does not show the match as settled, and the
+ *  copy was fetched before the estimated final whistle. Fixtures outside
+ *  `dayBounds` never trigger a reload — a match playing today says nothing
+ *  about the (past or future) day being browsed. */
+function kickoffWatchNeeded(entry: HLSeasonEntry, nowMs: number, dayBounds: DayBounds): boolean {
   return entry.fixtures.some((f) => {
     const kickoff = f.date === undefined ? Number.NaN : Date.parse(f.date);
     if (!Number.isFinite(kickoff) || kickoff > nowMs) return false;
+    if (kickoff < dayBounds.startMs || kickoff >= dayBounds.endMs) return false;
     const desc = (f.state?.description ?? "").toLowerCase();
     if (/finish|complete|cancel|postpone|abandon/.test(desc)) return false;
     return entry.fetchedAtMs < kickoff + HL_SEASON_KICKOFF_WATCH_MS;
   });
 }
 
-/** What the cached entry for one league+season needs before it can answer:
- *  nothing, a reload (missing/expired — serve stale meanwhile), or a
- *  kickoff-driven refresh (data nominally fresh but a match is in the air). */
-export function seasonNeed(entry: HLSeasonEntry | null, nowMs: number): SeasonNeed {
+/** What the cached entry for one league+season needs before it can answer
+ *  the given local day: nothing, a reload (missing/expired — serve stale
+ *  meanwhile), or a kickoff-driven refresh limited to fixtures inside
+ *  `dayBounds` (data nominally fresh but a match of THAT day is in the air). */
+export function seasonNeed(
+  entry: HLSeasonEntry | null,
+  nowMs: number,
+  dayBounds: DayBounds,
+): SeasonNeed {
   if (entry === null) return "load";
   if (entry.expiresAtMs <= nowMs) return "load";
-  if (kickoffWatchNeeded(entry, nowMs)) return "refresh";
+  if (kickoffWatchNeeded(entry, nowMs, dayBounds)) return "refresh";
   return "none";
 }
 
@@ -189,7 +211,10 @@ export async function fetchLeagueSeason(
     }
   }
 
-  if (total === null || collected.size !== total) return { kind: "incomplete", quota };
+  if (total === null || collected.size !== total) {
+    deps.log(`highlightly season ${hlLeagueID}: finished paging with ${collected.size}/${total ?? "?"} collected`);
+    return { kind: "incomplete", quota };
+  }
   return {
     kind: "complete",
     fixtures: [...collected.values()].map(compactFixture),
@@ -304,7 +329,7 @@ export async function serveFixturesFromSeasonCache(
     const hlLeagueID = HL_LEAGUE_IDS[afLeagueID];
     const key = seasonCacheKey(hlLeagueID, season);
     const entry = await safeCacheGet<HLSeasonEntry>(deps, key);
-    const need = seasonNeed(entry, now);
+    const need = seasonNeed(entry, now, bounds);
     const plan: LeaguePlan = {
       afLeagueID, hlLeagueID, key, entry,
       action: "serve-fresh", blockedBy: null,
@@ -315,6 +340,14 @@ export async function serveFixturesFromSeasonCache(
     if (cooldownActive) {
       plan.action = entry !== null ? "serve-stale" : "fail";
       plan.blockedBy = "cooldown";
+      continue;
+    }
+    // An earlier load of this league+season ended unsuccessfully (incomplete
+    // paging, upstream error): stay blocked until its backoff expires so a
+    // broken upstream costs one attempt per window, not one per lease.
+    const backoffUntil = await safeCacheGet<number>(deps, seasonBackoffKey(hlLeagueID, season));
+    if (backoffUntil !== null && backoffUntil > now) {
+      plan.action = entry !== null ? "serve-stale" : "fail";
       continue;
     }
     const pages = estimatedSeasonPages(entry, hlLeagueID);
@@ -402,6 +435,14 @@ export async function serveFixturesFromSeasonCache(
             return { afLeagueID: plan.afLeagueID, status: plan.entry !== null ? "stale" : "failed", fixtures: plan.entry?.fixtures ?? [], blockedBy: "quota" };
           }
         }
+        // Reaching here means an incomplete list or a non-429 failure (5xx,
+        // timeout): retrying on every lease would spend the quota on a
+        // broken upstream, so block this league+season for a while. 429s are
+        // handled by their own cooldown/quota state above.
+        await safeCacheSet(deps, seasonBackoffKey(plan.hlLeagueID, season),
+          now + HL_SEASON_LOAD_BACKOFF_SECONDS * 1000, HL_SEASON_LOAD_BACKOFF_SECONDS);
+        deps.log(`highlightly season ${plan.hlLeagueID}: load unsuccessful, backing off ` +
+          `${HL_SEASON_LOAD_BACKOFF_SECONDS / 60} min`);
         return { afLeagueID: plan.afLeagueID, status: plan.entry !== null ? "stale" : "failed", fixtures: plan.entry?.fixtures ?? [], blockedBy: plan.blockedBy };
       }
     }

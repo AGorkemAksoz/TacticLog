@@ -3,6 +3,6 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test football/handler.test.ts football/fallback.test.ts"
+    "test": "node --test football/handler.test.ts football/fallback.test.ts football/season.test.ts"
   }
 }

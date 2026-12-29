@@ -203,6 +203,7 @@ test("season year follows the August→May European calendar", () => {
 
 test("seasonNeed distinguishes fresh, expired and in-play entries", () => {
   const now = clock;
+  const all = { startMs: 0, endMs: Number.MAX_SAFE_INTEGER }; // any-day view
   const entry = (overrides: Partial<HLSeasonEntry>): HLSeasonEntry => ({
     fixtures: [],
     totalCount: 0,
@@ -210,28 +211,36 @@ test("seasonNeed distinguishes fresh, expired and in-play entries", () => {
     expiresAtMs: now + 10 * 3600_000,
     ...overrides,
   });
-  assert.equal(seasonNeed(null, now), "load");
-  assert.equal(seasonNeed(entry({}), now), "none");
-  assert.equal(seasonNeed(entry({ expiresAtMs: now - 1 }), now), "load");
+  assert.equal(seasonNeed(null, now, all), "load");
+  assert.equal(seasonNeed(entry({}), now, all), "none");
+  assert.equal(seasonNeed(entry({ expiresAtMs: now - 1 }), now, all), "load");
 
   const settled = entry({
     fixtures: [synthFixture(1, new Date(now - 3 * 3600_000).toISOString(), HL_PL, "Finished") as never],
     totalCount: 1,
   });
-  assert.equal(seasonNeed(settled, now), "none"); // finished matches never trigger reloads
+  assert.equal(seasonNeed(settled, now, all), "none"); // finished matches never trigger reloads
 
   const inFlight = entry({
     fixtures: [synthFixture(2, new Date(now - 3600_000).toISOString(), HL_PL, "Second half") as never],
     totalCount: 1,
   });
-  assert.equal(seasonNeed(inFlight, now), "refresh"); // kickoff passed, copy predates the whistle
+  assert.equal(seasonNeed(inFlight, now, all), "refresh"); // kickoff passed, copy predates the whistle
 
   const oldCopy = entry({
     fixtures: [synthFixture(3, new Date(now - 10 * 3600_000).toISOString(), HL_PL, "Not started") as never],
     totalCount: 1,
     fetchedAtMs: now - 12 * 3600_000, // fetched before kickoff + 2 h: it cannot hold the result
   });
-  assert.equal(seasonNeed(oldCopy, now), "refresh"); // one bounded refresh surfaces the missing whistle
+  assert.equal(seasonNeed(oldCopy, now, all), "refresh"); // one bounded refresh surfaces the missing whistle
+
+  // A live match only matters while the day it belongs to is being browsed;
+  // an unrelated day (past or future) never triggers a reload or a partial.
+  const yesterday = { startMs: now - 2 * 86_400_000, endMs: now - 86_400_000 };
+  const nextWeek = { startMs: now + 6 * 86_400_000, endMs: now + 7 * 86_400_000 };
+  assert.equal(seasonNeed(inFlight, now, yesterday), "none");
+  assert.equal(seasonNeed(inFlight, now, nextWeek), "none");
+  assert.equal(seasonNeed(oldCopy, now, nextWeek), "none");
 });
 
 test("page estimates match the observed season sizes", () => {
@@ -413,6 +422,130 @@ test("kickoff-passed copy refreshes once; a leased refresh degrades to stale", a
   assert.equal(leased.json.data.length, 1); // last known fixtures, not an error
   assert.equal(leased.json.partial, true); // explicitly marked as not freshly refreshed
   assert.equal(h2.countHL(), 0); // the lease holder alone pays for the refresh
+});
+
+// ---------------------------------------------------------------------------
+// E2E: refresh scope and load backoff
+// ---------------------------------------------------------------------------
+
+test("a live match today never reloads a future day being browsed", async () => {
+  // The cached PL list holds a match in play TODAY plus a Jan 2 fixture.
+  // Browsing Jan 2 must serve from the fresh entry: the live match belongs
+  // to another day and says nothing about the day being requested.
+  const liveToday = synthFixture(7001, "2026-12-29T08:45:00.000Z", HL_PL, "Second half");
+  const janFixture = synthFixture(7002, "2027-01-02T17:00:00.000Z", HL_PL, "Not started");
+  const entry: HLSeasonEntry = {
+    fixtures: [liveToday as never, janFixture as never],
+    totalCount: 2,
+    fetchedAtMs: clock - 2 * 3600_000,
+    expiresAtMs: clock + 10 * 3600_000, // nominally fresh
+  };
+  const h = harness(fullSeasonRouter);
+  await h.store.set(seasonCacheKey(HL_PL, 2026), entry, 7 * 86_400);
+  const { res, json } = await h.invoke("fixtures",
+    { date: "2027-01-02", timezone: "Europe/Istanbul", league: "39" });
+  assert.equal(res.status, 200);
+  assert.equal(json.data.length, 1); // only the Jan 2 fixture
+  assert.equal(json.data[0].fixture.id, 7002);
+  assert.equal(json.partial, undefined); // an unrelated live match never marks partial
+  assert.equal(h.countHL(), 0); // and never spends quota
+});
+
+test("an incomplete season load backs off for 30 minutes", async () => {
+  // Upstream advertises totalCount=100 but only ever serves one fixture,
+  // so the completeness oracle never passes and nothing is cached.
+  const h = harness((url) => {
+    const offset = Number(url.searchParams.get("offset") ?? "0");
+    const data = offset === 0 ? [synthFixture(1, "2027-01-02T17:00:00.000Z", HL_PL)] : [];
+    return { status: 200, body: { data, pagination: { totalCount: 100, offset, limit: 100 } } };
+  });
+  const params = { date: "2027-01-02", timezone: "Europe/Istanbul", league: "39" };
+
+  const first = await h.invoke("fixtures", params);
+  assert.equal(first.res.status, 502); // nothing cached, no stale copy
+  assert.equal(h.countHL(), 2); // one data page + the empty page that ends paging
+
+  // The 120-second load lease is long expired, yet the failure backoff holds.
+  h.advance(300);
+  const second = await h.invoke("fixtures", params);
+  assert.equal(second.res.status, 502);
+  assert.equal(h.countHL(), 2); // the league stayed blocked: zero upstream calls
+
+  // Once the 30-minute window passes, exactly one fresh attempt is allowed.
+  h.advance(30 * 60 + 5);
+  await h.invoke("fixtures", params);
+  assert.equal(h.countHL(), 4); // and again only one attempt's worth of pages
+
+  // A stale copy serves through the backoff, marked partial.
+  const h2 = harness((url) => {
+    const offset = Number(url.searchParams.get("offset") ?? "0");
+    const data = offset === 0 ? [synthFixture(1, "2027-01-02T17:00:00.000Z", HL_PL)] : [];
+    return { status: 200, body: { data, pagination: { totalCount: 100, offset, limit: 100 } } };
+  });
+  const staleEntry: HLSeasonEntry = {
+    fixtures: [synthFixture(555, "2027-01-02T17:00:00.000Z", HL_PL, "Not started") as never],
+    totalCount: 1,
+    fetchedAtMs: clock - 2 * 86_400_000,
+    expiresAtMs: clock - 3600_000, // expired → a load is owed, and it will fail
+  };
+  await h2.store.set(seasonCacheKey(HL_PL, 2026), staleEntry, 6 * 86_400);
+  const degraded = await h2.invoke("fixtures", params);
+  assert.equal(degraded.res.status, 200);
+  assert.equal(degraded.json.partial, true); // stale served under a failed load
+  const attempts = h2.countHL();
+  h2.advance(600); // lease expired, backoff still active
+  await h2.invoke("fixtures", params);
+  assert.equal(h2.countHL(), attempts); // no further spend during the backoff
+});
+
+test("a live-match Saturday keeps 24 h of future-date browsing under 20 requests", async () => {
+  // Simulated Saturday noon: PL and Süper Lig kickoffs are about to happen
+  // TODAY, while the user browses every 10 minutes for 24 hours — a date
+  // two days ahead. Live matches must not reload anything for that date;
+  // the only spend is the scheduled 12 h expiry reloads.
+  const h = harness(fullSeasonRouter);
+  h.advance((Date.UTC(2027, 0, 1, 12, 0, 0) - clock) / 1000);
+  const saturday = clock;
+  const plEntry: HLSeasonEntry = {
+    fixtures: [
+      synthFixture(7001, "2027-01-01T15:00:00.000Z", HL_PL, "Not started") as never,
+      synthFixture(7002, "2027-01-05T17:00:00.000Z", HL_PL, "Not started") as never,
+    ],
+    totalCount: 2,
+    fetchedAtMs: saturday - 3600_000,
+    expiresAtMs: saturday + 12 * 3600_000, // expires mid-simulation
+  };
+  const slEntry: HLSeasonEntry = {
+    fixtures: [
+      synthFixture(7101, "2027-01-01T18:00:00.000Z", HL_SL, "Not started") as never,
+      synthFixture(7102, "2027-01-05T17:00:00.000Z", HL_SL, "Not started") as never,
+    ],
+    totalCount: 2,
+    fetchedAtMs: saturday - 3600_000,
+    expiresAtMs: saturday + 12 * 3600_000,
+  };
+  const uclEntry: HLSeasonEntry = {
+    fixtures: [synthFixture(7201, "2027-01-05T17:00:00.000Z", HL_UCL, "Not started") as never],
+    totalCount: 1,
+    fetchedAtMs: saturday - 3600_000,
+    expiresAtMs: saturday + 12 * 3600_000,
+  };
+  await h.store.set(seasonCacheKey(HL_PL, 2026), plEntry, 7 * 86_400);
+  await h.store.set(seasonCacheKey(HL_SL, 2026), slEntry, 7 * 86_400);
+  await h.store.set(seasonCacheKey(HL_UCL, 2026), uclEntry, 7 * 86_400);
+
+  const params = { date: "2027-01-05", timezone: "Europe/Istanbul" };
+  for (let minute = 0; minute < 24 * 60; minute += 10) {
+    const { res, json } = await h.invoke("fixtures", params);
+    assert.equal(res.status, 200, `minute ${minute}`);
+    assert.equal(json.partial, undefined, `minute ${minute}`); // nothing ever degrades
+    h.advance(600);
+  }
+  // Expected: exactly one coordinated 12 h expiry reload — PL 4 + SL 3 +
+  // UCL 3 = 10 requests across 145 browses. Zero kickoff refreshes: the
+  // live matches are not on the browsed day. The 20 bound guards against
+  // hourly-reload churn regressions (the old whole-season watch cost 30+).
+  assert.ok(h.countHL() <= 20, `season browsing cost ${h.countHL()} HL requests`);
 });
 
 // ---------------------------------------------------------------------------
