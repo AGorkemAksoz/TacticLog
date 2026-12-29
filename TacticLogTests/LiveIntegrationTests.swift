@@ -111,9 +111,26 @@ struct LiveProviderTests {
         #expect(store.syncUserID != nil, "anonymous sign-in must yield a user id")
     }
 
-    @Test("real fixtures through the proxy map into app models")
-    func liveFixtures() async throws {
+    @Test("proxy status capabilities report the Highlightly fallback window")
+    func liveCapabilities() async throws {
         guard let store = await liveSession() else { return }
+        let provider = RemoteMatchProvider(
+            transport: SupabaseFootballProxyTransport(client: try #require(store.supabase)),
+            ensureSession: { await store.ensureAnonymousSession() }
+        )
+        let capabilities = try #require(
+            await provider.capabilities(), "status operation must decode")
+        #expect(capabilities.highlightlyConfigured,
+                "HIGHLIGHTLY_API_KEY is configured on the deployed function")
+        let range = try #require(capabilities.supportedDateRange)
+        // A day one week out is outside the AF free-plan window but inside
+        // the HL fallback window — exactly what widens the Matches gate.
+        let oneWeekOut = Date().addingTimeInterval(7 * 86_400)
+        #expect(range.contains(oneWeekOut))
+    }
+
+    @Test("real fixtures through the proxy map into app models")
+    func liveFixtures() async throws {        guard let store = await liveSession() else { return }
         let transport = SupabaseFootballProxyTransport(
             client: try #require(store.supabase))
         let provider = RemoteMatchProvider(
