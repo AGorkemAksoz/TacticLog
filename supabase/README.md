@@ -121,9 +121,17 @@ request: `fixtures?date=` works but only for a rolling window of **today
 `try from <d1> to <d2>`); `league` is rejected without `season` ("Season
 field is required") and `league+season` only reaches archived seasons
 2022–2024, not the current one; `live=<league-list>` works. The app
-therefore discovers fixtures with **one date-only call per UTC day** and
-filters to its competitions client-side (`RemoteMatchProvider`) — it must
-never promise unrestricted history on this plan.
+therefore discovers fixtures with **one date call per local calendar day,
+carrying `timezone=<IANA id>`** (`RemoteMatchProvider`) and filters to its
+competitions client-side — it must never promise unrestricted history on
+this plan. The `timezone` param (allow-listed, IANA-shaped, default `UTC`
+when the client omits it) makes `date` boundaries mean the *caller's*
+calendar day — live-verified 2026-12-29: `date=2026-12-29` and
+`date=2026-12-29&timezone=Europe/Istanbul` return different row sets, each
+the fixtures inside that zone's day. The shared cache key includes the
+timezone, so zones never share an entry, and the client additionally
+re-filters results to the requested local window (see *Timezone strategy*
+below) — it must never promise unrestricted history on this plan.
 
 Pipeline per request:
 
@@ -150,6 +158,19 @@ Pipeline per request:
    60 s, env `USER_RATE_LIMIT_CALLS`/`_WINDOW`). Cache hits cost nothing.
 6. **Provider call** with the key header; per-operation timeout.
 7. Cache the success + quota snapshot.
+
+**Timezone strategy (day-filtering correctness).** One calendar owns the
+whole Matches flow: the device zone. The view model asks the provider for
+the selected local day; `RemoteMatchProvider` formats that day's `date`
+string in the same zone and sends `timezone=<IANA id>` (fixed `+HH:mm`
+offset where no IANA name exists), so the upstream `date` filter answers
+exactly the caller's calendar day. Kickoffs are parsed as absolute
+instants and rendered in the device zone (`MatchCardView.kickoffLabel`).
+The client still re-filters every response to `[startOfDay, startOfDay+1)`
+of the requested window — a provider answer from another calendar or a
+wrong shared cache entry can then never leak adjacent-day fixtures into
+the selected day. Regression coverage lives in `RemoteMatchProviderTests`
+(fixed `Europe/Istanbul`, never the machine default).
 
 Cache and rate-limit stores are **Postgres-backed** (`provider_cache` table
 + `rate_limit_consume` RPC, zero-policy RLS: service-role only, shared

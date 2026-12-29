@@ -37,10 +37,13 @@ export async function callProvider(
   const { config, log } = deps;
   const url = new URL(request.path, PROVIDER_BASE);
   for (const [key, value] of Object.entries(request.params)) url.searchParams.set(key, value);
-  // The proxy always speaks UTC to the provider; clients convert locally.
+  // The proxy speaks UTC to the provider unless the client asked for a
+  // specific timezone (validated allow-list parameter; see operations.ts).
   // Only /fixtures accepts the timezone parameter; /leagues,
   // /fixtures/lineups and /fixtures/events reject it outright.
-  if (request.path === "/fixtures") url.searchParams.set("timezone", "UTC");
+  if (request.path === "/fixtures" && !request.params.timezone) {
+    url.searchParams.set("timezone", "UTC");
+  }
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), config.providerTimeoutMs);

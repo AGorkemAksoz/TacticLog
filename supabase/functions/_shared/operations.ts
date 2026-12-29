@@ -54,6 +54,27 @@ const intInRange = (min: number, max: number) => (v: unknown): string | null => 
 const dateString = (v: unknown): string | null =>
   (typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v)) ? null : "must be YYYY-MM-DD";
 
+// "UTC" or an IANA-style identifier: Region/City[/Sub] with the characters
+// IANA actually uses (letters, digits, '_', '+', '-'), or a fixed offset
+// like "+03:00" for devices on machines without an IANA zone. Rejects
+// anything that could smuggle URL syntax upstream, and — beyond the shape —
+// anything the platform's IANA database itself rejects ("Mars/Olympus_Mons"
+// would otherwise reach the provider, which silently falls back to UTC).
+const ianaTimezone = (v: unknown): string | null => {
+  const shaped = typeof v === "string" &&
+    (/^[A-Za-z][A-Za-z0-9_+-]{0,62}(?:\/[A-Za-z0-9_+-]{1,63}){0,3}$/.test(v) ||
+      /^[+-]\d{2}:\d{2}$/.test(v));
+  if (!shaped) {
+    return "must be an IANA timezone identifier (e.g. Europe/Istanbul or UTC)";
+  }
+  try {
+    new Intl.DateTimeFormat("en", { timeZone: v as string });
+    return null;
+  } catch {
+    return "must be an IANA timezone identifier (e.g. Europe/Istanbul or UTC)";
+  }
+};
+
 const seasonString = intInRange(2000, 2100);
 
 const oneOf = (allowed: Set<string>, label: string) => (v: unknown): string | null =>
@@ -93,6 +114,11 @@ const RULES: Record<OperationName, Record<string, ParamRule>> = {
     live: { validate: (v) => (v === "all" || fixtureIds(v) === null) ? null : "must be 'all' or league ids joined by '-'" },
     round: { validate: nonEmptyString(100) },
     page: { validate: intInRange(1, 100) },
+    // IANA identifiers only (UTC, Europe/Istanbul, …). Forwarded upstream:
+    // the provider interprets date/from/to boundaries in this timezone and
+    // formats fixture dates with its offset, so the shared cache keys per
+    // (date, timezone) pair.
+    timezone: { validate: ianaTimezone },
   },
   fixtureDetail: {
     id: { required: true, validate: intInRange(1, 10_000_000) },
@@ -129,7 +155,8 @@ function validateCombinations(op: OperationName, params: Record<string, unknown>
       return "fixtures requires at least one of: league, team, date, from, to, last, next, ids, live";
     }
     if (params.ids !== undefined) {
-      const extra = Object.keys(params).filter((k) => k !== "ids" && k !== "page" && k !== "matchStatus");
+      const extra = Object.keys(params).filter((k) =>
+        k !== "ids" && k !== "page" && k !== "matchStatus" && k !== "timezone");
       if (extra.length > 0) {
         return "ids cannot be combined with other filters";
       }

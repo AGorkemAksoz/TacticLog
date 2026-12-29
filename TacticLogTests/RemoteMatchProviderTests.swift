@@ -240,9 +240,16 @@ extension String {
 // MARK: - Provider behaviour through a fake transport
 
 struct RemoteMatchProviderTests {
-    /// Fixtures from every relevant shape for discovery tests: the three
-    /// enabled competitions, an unsupported league (must be dropped) and a
-    /// fixture with no competition metadata at all (also dropped).
+    /// Every calendar assertion in this suite runs against a fixed zone —
+    /// never the test machine's default — because the bug under test
+    /// (adjacent-day fixtures leaking into the selected day) is purely a
+    /// timezone-calendar problem.
+    static let istanbul = TimeZone(identifier: "Europe/Istanbul")!
+
+    /// Fixtures from every relevant shape for discovery tests, all kicking
+    /// off on Monday 2026-12-28 in Istanbul local time: the three enabled
+    /// competitions, an unsupported league (must be dropped) and a fixture
+    /// with no competition metadata at all (also dropped).
     private static let discoveryJSON = """
     [
       { "fixture": { "id": 301, "status": { "short": "NS" }, "date": "2026-12-28T19:00:00+00:00" },
@@ -265,78 +272,214 @@ struct RemoteMatchProviderTests {
     ]
     """
 
-    private func utcDay(_ offsetDays: Int = 0) -> String {
-        let day = Calendar(identifier: .gregorian)
-            .date(byAdding: .day, value: offsetDays, to: .now) ?? .now
-        return RemoteMatchProvider.dayFormatter.string(from: day)
-    }
+    /// Tue 2026-12-29 / Wed 2026-12-30 in Istanbul delivered as ONE mixed
+    /// response — the exact shape that leaked Wednesday's fixtures under
+    /// Tuesday before the local-day filter existed. Fixtures 404/405 keep a
+    /// UTC calendar date on Tuesday while their Istanbul calendar date is
+    /// Wednesday (00:30 and 02:59 local).
+    private static let tuesdayWednesdayMix = """
+    [
+      { "fixture": { "id": 401, "status": { "short": "NS" }, "date": "2026-12-29T16:30:00+00:00" },
+        "league": { "id": 39, "name": "Premier League", "country": "England" },
+        "teams": { "home": { "id": 1, "name": "Tue Early" }, "away": { "id": 2, "name": "A" } } },
+      { "fixture": { "id": 402, "status": { "short": "NS" }, "date": "2026-12-29T17:15:00+00:00" },
+        "league": { "id": 39, "name": "Premier League", "country": "England" },
+        "teams": { "home": { "id": 3, "name": "Tue Late" }, "away": { "id": 4, "name": "B" } } },
+      { "fixture": { "id": 403, "status": { "short": "NS" }, "date": "2026-12-29T18:00:00+00:00" },
+        "league": { "id": 203, "name": "Süper Lig", "country": "Türkiye" },
+        "teams": { "home": { "id": 5, "name": "Tue SL" }, "away": { "id": 6, "name": "C" } } },
+      { "fixture": { "id": 404, "status": { "short": "NS" }, "date": "2026-12-29T21:30:00+00:00" },
+        "league": { "id": 39, "name": "Premier League", "country": "England" },
+        "teams": { "home": { "id": 7, "name": "Wed 00:30" }, "away": { "id": 8, "name": "D" } } },
+      { "fixture": { "id": 405, "status": { "short": "NS" }, "date": "2026-12-29T23:59:00+00:00" },
+        "league": { "id": 39, "name": "Premier League", "country": "England" },
+        "teams": { "home": { "id": 9, "name": "Wed 02:59" }, "away": { "id": 10, "name": "E" } } }
+    ]
+    """
 
-    private func utcDate(_ text: String) -> Date? {
+    /// Parse "yyyy-MM-dd HH:mm" as a wall-clock instant in Istanbul.
+    private func ist(_ text: String) -> Date {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = TimeZone(identifier: "UTC")
+        f.timeZone = Self.istanbul
         f.dateFormat = "yyyy-MM-dd HH:mm"
-        return f.date(from: text)
-    }
-
-    @Test("date queries carry only the normalized date param — no league, season or from/to")
-    func dateOnlyParams() async throws {
-        let transport = FakeTransport()
-        await transport.respond(Self.discoveryJSON, for: "fixtures")
-        let provider = RemoteMatchProvider(transport: transport)
-
-        _ = try await provider.matches(
-            competitionID: 203,
-            from: utcDate("\(utcDay()) 00:00"),
-            to: utcDate("\(utcDay(1)) 23:00")
-        )
-
-        let calls = await transport.calls
-        #expect(calls.count == 2, "one date call per calendar day in the range")
-        #expect(calls.map { $0.params["date"] ?? "" } == [utcDay(0), utcDay(1)])
-        for call in calls {
-            #expect(call.operation == "fixtures")
-            #expect(call.params.count == 1, "date-only query keeps the server cache key normalized per day")
-            #expect(call.params["league"] == nil && call.params["season"] == nil
-                    && call.params["from"] == nil && call.params["to"] == nil,
-                    "free plan rejects league without season and from/to ranges")
+        guard let date = f.date(from: text) else {
+            preconditionFailure("bad test date \(text)")
         }
+        return date
     }
 
-    @Test("no dates given queries just today")
-    func defaultsToToday() async throws {
+    private func makeProvider(_ transport: FakeTransport, timeZone: TimeZone? = nil)
+        -> RemoteMatchProvider
+    {
+        RemoteMatchProvider(transport: transport, timeZone: timeZone ?? Self.istanbul)
+    }
+
+    /// A single local day exactly as MatchesViewModel requests it.
+    private func day(_ ymd: String) -> (from: Date, to: Date) {
+        (ist("\(ymd) 00:00"), ist("\(ymd) 23:59"))
+    }
+
+    // MARK: - Regression: a selected day shows only its own day
+
+    @Test("selecting Tuesday drops the Wednesday fixtures mixed into the same response")
+    func tuesdayShowsOnlyTuesday() async throws {
         let transport = FakeTransport()
-        await transport.respond(Self.discoveryJSON, for: "fixtures")
-        let provider = RemoteMatchProvider(transport: transport)
-        let matches = try await provider.matches(competitionID: nil, from: nil, to: nil)
+        await transport.respond(Self.tuesdayWednesdayMix, for: "fixtures:2026-12-29")
+        let provider = makeProvider(transport)
+
+        let matches = try await provider.matches(
+            competitionID: nil, from: day("2026-12-29").from, to: day("2026-12-29").to)
+
+        #expect(matches.map(\.providerFixtureId) == [401, 402, 403],
+                "Wednesday kickoffs (UTC-Tuesday 21:30 and 23:59 timestamps) never show under Tuesday")
+        let calls = await transport.calls
+        #expect(calls.count == 1, "one local day resolves to exactly one date query")
+        #expect(calls[0].params == ["date": "2026-12-29", "timezone": "Europe/Istanbul"],
+                "the query names the local day in the same timezone the UI groups by")
+    }
+
+    @Test("selecting Wednesday shows only Wednesday fixtures, including past-midnight kickoffs")
+    func wednesdayShowsOnlyWednesday() async throws {
+        let transport = FakeTransport()
+        await transport.respond(Self.tuesdayWednesdayMix, for: "fixtures:2026-12-30")
+        let provider = makeProvider(transport)
+
+        let matches = try await provider.matches(
+            competitionID: nil, from: day("2026-12-30").from, to: day("2026-12-30").to)
+
+        #expect(matches.map(\.providerFixtureId) == [404, 405],
+                "00:30 and 02:59 Istanbul kickoffs belong to Wednesday even though their UTC date is Tuesday")
+    }
+
+    @Test("the date parameter names the local calendar day, never the UTC day")
+    func dateParamNamesLocalDay() async throws {
+        let transport = FakeTransport()
+        await transport.respond("[]", for: "fixtures")
+        // 00:30 Istanbul on the 30th is 21:30 UTC on the 29th.
+        _ = try await makeProvider(transport).matches(
+            competitionID: nil, from: ist("2026-12-30 00:30"), to: nil)
 
         let calls = await transport.calls
         #expect(calls.count == 1)
-        #expect(calls[0].params["date"] == utcDay())
-        #expect(!matches.isEmpty)
+        #expect(calls[0].params["date"] == "2026-12-30")
+        #expect(calls[0].params["timezone"] == "Europe/Istanbul")
+    }
+
+    @Test("a UTC-afternoon device queries its own local day boundaries")
+    func otherTimezones() async throws {
+        // Same absolute instants, New York zone: what is Dec 30 in Istanbul
+        // is still Dec 29/30 in New York — the query must follow New York.
+        let newYork = TimeZone(identifier: "America/New_York")!
+        let transport = FakeTransport()
+        await transport.respond("[]", for: "fixtures")
+        _ = try await makeProvider(transport, timeZone: newYork).matches(
+            competitionID: nil, from: ist("2026-12-30 00:30"), to: nil)
+        let calls = await transport.calls
+        #expect(calls[0].params["timezone"] == "America/New_York")
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = newYork
+        formatter.dateFormat = "yyyy-MM-dd"
+        #expect(calls[0].params["date"] == formatter.string(from: ist("2026-12-30 00:30")))
+    }
+
+    @Test("queries carry only date + timezone — no league, season or from/to")
+    func normalizedParams() async throws {
+        let transport = FakeTransport()
+        await transport.respond(Self.discoveryJSON, for: "fixtures")
+        let provider = makeProvider(transport)
+        _ = try await provider.matches(
+            competitionID: 203, from: day("2026-12-28").from, to: day("2026-12-29").to)
+
+        let calls = await transport.calls
+        #expect(calls.count == 2, "one date call per local calendar day in the range")
+        #expect(calls.map { $0.params["date"] ?? "" } == ["2026-12-28", "2026-12-29"])
+        for call in calls {
+            #expect(call.operation == "fixtures")
+            #expect(Set(call.params.keys) == ["date", "timezone"],
+                    "the normalized pair keeps the server cache key stable per day+zone")
+        }
+    }
+
+    @Test("cache inputs isolate by date and by timezone")
+    func cacheIsolation() async throws {
+        // The proxy builds its shared cache key from exactly these normalized
+        // params (normalizedCacheKey — verified in the TS suite), so distinct
+        // (date, timezone) pairs must leave the provider as distinct sets.
+        let transport = FakeTransport()
+        await transport.respond("[]", for: "fixtures")
+        let utcZone = TimeZone(secondsFromGMT: 0)!
+        _ = try await makeProvider(transport).matches(
+            competitionID: nil, from: day("2026-12-29").from, to: day("2026-12-29").to)
+        _ = try await makeProvider(transport).matches(
+            competitionID: nil, from: day("2026-12-30").from, to: day("2026-12-30").to)
+        // Noon UTC on the 29th: the 29th on a UTC device (Istanbul's 29th
+        // starts at 21:00 UTC the day before — each zone names its own day).
+        let utcNoon = Date(timeIntervalSince1970: 1_798_502_400 + 43_200) // 2026-12-29T12:00Z
+        _ = try await makeProvider(transport, timeZone: utcZone).matches(
+            competitionID: nil, from: utcNoon, to: utcNoon)
+
+        let params = await transport.calls.map(\.params)
+        #expect(params[0] != params[1], "different days must not share a cache entry")
+        #expect(params[0] != params[2], "same day in different zones must not share a cache entry")
+        #expect(params[2] == ["date": "2026-12-29", "timezone": "UTC"])
+    }
+
+    @Test("provider timezone identifier: IANA, UTC and fixed offsets")
+    func timezoneIdentifiers() throws {
+        #expect(RemoteMatchProvider.providerTimezoneIdentifier(Self.istanbul) == "Europe/Istanbul")
+        #expect(RemoteMatchProvider.providerTimezoneIdentifier(.gmt) == "UTC")
+        #expect(RemoteMatchProvider.providerTimezoneIdentifier(
+            TimeZone(secondsFromGMT: 3 * 3600)!) == "+03:00")
+        #expect(RemoteMatchProvider.providerTimezoneIdentifier(
+            TimeZone(secondsFromGMT: -5 * 3600 - 30 * 60)!) == "-05:30")
+    }
+
+    // MARK: - Discovery behaviour
+
+    @Test("no dates given queries just today in the device timezone")
+    func defaultsToToday() async throws {
+        let transport = FakeTransport()
+        let today = RemoteMatchProvider.dayString(.now, timeZone: Self.istanbul)
+        await transport.respond(
+            "[{ \"fixture\": { \"id\": 5, \"status\": { \"short\": \"NS\" }, \"date\": \"\(today)T12:00:00+03:00\" },"
+            + " \"league\": { \"id\": 39, \"name\": \"PL\", \"country\": \"England\" },"
+            + " \"teams\": { \"home\": { \"id\": 1, \"name\": \"A\" }, \"away\": { \"id\": 2, \"name\": \"B\" } } }]",
+            for: "fixtures")
+        let matches = try await makeProvider(transport).matches(
+            competitionID: nil, from: nil, to: nil)
+
+        let calls = await transport.calls
+        #expect(calls.count == 1)
+        #expect(calls[0].params["date"] == today)
+        #expect(calls[0].params["timezone"] == "Europe/Istanbul")
+        #expect(matches.map(\.providerFixtureId) == [5])
     }
 
     @Test("date results are filtered to the enabled competitions; explicit filter narrows further")
     func competitionFiltering() async throws {
         let transport = FakeTransport()
-        await transport.respond(Self.discoveryJSON, for: "fixtures")
-        let provider = RemoteMatchProvider(transport: transport)
+        await transport.respond(Self.discoveryJSON, for: "fixtures:2026-12-28")
+        let provider = makeProvider(transport)
 
-        let all = try await provider.matches(competitionID: nil, from: nil, to: nil)
+        let all = try await provider.matches(
+            competitionID: nil, from: day("2026-12-28").from, to: day("2026-12-28").to)
         #expect(Set(all.map(\.competition.id)) == [39, 203, 2],
                 "unsupported league 135 and the league-less fixture never surface")
         #expect(all.map(\.providerFixtureId) == [303, 302, 305], "sorted by kickoff")
 
-        let plOnly = try await provider.matches(competitionID: 39, from: nil, to: nil)
+        let plOnly = try await provider.matches(
+            competitionID: 39, from: day("2026-12-28").from, to: day("2026-12-28").to)
         #expect(plOnly.map(\.providerFixtureId) == [302])
     }
 
     @Test("missing competition metadata drops the fixture, never a fake row")
     func missingCompetitionMetadata() async throws {
         let transport = FakeTransport()
-        await transport.respond(Self.discoveryJSON, for: "fixtures")
-        let provider = RemoteMatchProvider(transport: transport)
-        let matches = try await provider.matches(competitionID: nil, from: nil, to: nil)
+        await transport.respond(Self.discoveryJSON, for: "fixtures:2026-12-28")
+        let matches = try await makeProvider(transport).matches(
+            competitionID: nil, from: day("2026-12-28").from, to: day("2026-12-28").to)
         #expect(!matches.contains { $0.providerFixtureId == 304 },
                 "fixture without league.id cannot belong to a supported competition")
     }
@@ -345,42 +488,46 @@ struct RemoteMatchProviderTests {
     func emptyMatchDay() async throws {
         let transport = FakeTransport()
         await transport.respond("[]", for: "fixtures")
-        let provider = RemoteMatchProvider(transport: transport)
-        let matches = try await provider.matches(competitionID: nil, from: nil, to: nil)
+        let matches = try await makeProvider(transport).matches(
+            competitionID: nil, from: day("2026-12-28").from, to: day("2026-12-28").to)
         #expect(matches.isEmpty)
+    }
+
+    @Test("a day whose response is entirely adjacent-day fixtures comes back empty")
+    func adjacentDayOnlyResponse() async throws {
+        // Provider misbehaves: asked for Tuesday, answers with Wednesday only.
+        let transport = FakeTransport()
+        await transport.respond(Self.tuesdayWednesdayMix, for: "fixtures:2026-12-30")
+        // Query a day whose whole response falls outside — Wednesday's own
+        // fixtures are inside, so use Thursday, which the mix never covers.
+        await transport.respond(Self.tuesdayWednesdayMix, for: "fixtures:2026-12-31")
+        let matches = try await makeProvider(transport).matches(
+            competitionID: nil, from: day("2026-12-31").from, to: day("2026-12-31").to)
+        #expect(matches.isEmpty, "a stale or adjacent-day answer never fills the selected day")
     }
 
     @Test("duplicate fixtures across day queries are deduped")
     func dedupeAcrossDays() async throws {
         let transport = FakeTransport()
         await transport.respond(Self.discoveryJSON, for: "fixtures")
-        let provider = RemoteMatchProvider(transport: transport)
-        let matches = try await provider.matches(
-            competitionID: nil,
-            from: utcDate("\(utcDay()) 12:00"),
-            to: utcDate("\(utcDay(1)) 12:00")
-        )
+        let matches = try await makeProvider(transport).matches(
+            competitionID: nil, from: ist("2026-12-28 12:00"), to: ist("2026-12-29 12:00"))
         #expect(matches.map(\.providerFixtureId) == [303, 302, 305], "second identical day adds nothing")
     }
 
     @Test("one failing day does not blank the tab; all failing days rethrow")
     func partialFailure() async throws {
         let transport = FakeTransport()
-        await transport.respond(Self.discoveryJSON, for: "fixtures:\(utcDay(1))")
-        await transport.fail(with: MatchProviderError.unavailable, for: "fixtures:\(utcDay(0))")
-        let provider = RemoteMatchProvider(transport: transport)
-
-        let matches = try await provider.matches(
-            competitionID: nil,
-            from: utcDate("\(utcDay()) 12:00"),
-            to: utcDate("\(utcDay(1)) 12:00")
-        )
+        await transport.respond(Self.discoveryJSON, for: "fixtures:2026-12-28")
+        await transport.fail(with: MatchProviderError.unavailable, for: "fixtures:2026-12-29")
+        let matches = try await makeProvider(transport).matches(
+            competitionID: nil, from: ist("2026-12-28 12:00"), to: ist("2026-12-29 12:00"))
         #expect(matches.count == 3, "partial success wins")
 
         let failing = FakeTransport()
         await failing.fail(with: MatchProviderError.rateLimited)
         await #expect(throws: MatchProviderError.self) {
-            _ = try await RemoteMatchProvider(transport: failing)
+            _ = try await self.makeProvider(failing)
                 .matches(competitionID: nil, from: nil, to: nil)
         }
     }
@@ -389,9 +536,8 @@ struct RemoteMatchProviderTests {
     func quotaError() async throws {
         let transport = FakeTransport()
         await transport.fail(with: MatchProviderError.unavailable) // quota_exhausted maps here
-        let provider = RemoteMatchProvider(transport: transport)
         do {
-            _ = try await provider.matches(competitionID: nil, from: nil, to: nil)
+            _ = try await makeProvider(transport).matches(competitionID: nil, from: nil, to: nil)
             Issue.record("expected a typed provider error")
         } catch let error as MatchProviderError {
             if case .unavailable = error { } else {
@@ -404,12 +550,8 @@ struct RemoteMatchProviderTests {
     func rangeClamped() async throws {
         let transport = FakeTransport()
         await transport.respond("[]", for: "fixtures")
-        let provider = RemoteMatchProvider(transport: transport)
-        _ = try? await provider.matches(
-            competitionID: nil,
-            from: utcDate("\(utcDay()) 00:00"),
-            to: utcDate("\(utcDay(30)) 00:00")
-        )
+        _ = try? await makeProvider(transport).matches(
+            competitionID: nil, from: day("2026-12-28").from, to: ist("2027-01-27 00:00"))
         let calls = await transport.calls
         #expect(calls.count == RemoteMatchProvider.maxDateWindowDays)
     }

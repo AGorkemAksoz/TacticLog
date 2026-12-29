@@ -27,6 +27,21 @@ struct MatchesRootView: View {
                     provider: environment.matchProvider,
                     journalRepository: environment.journalRepository
                 )
+                #if DEBUG
+                // Screenshot/QA seam: launch with TL_TEST_DAY_OFFSET=<n> and
+                // TL_TEST_FILTER=<upcoming|live|finished> to script the tab
+                // in a simulator without a touch driver. Never set in
+                // normal runs, so the shipped behaviour is untouched.
+                if let offset = ProcessInfo.processInfo.environment["TL_TEST_DAY_OFFSET"],
+                   let days = Int(offset) {
+                    viewModel?.selectedDate = Calendar.current.date(
+                        byAdding: .day, value: days, to: .now) ?? .now
+                }
+                if let filter = ProcessInfo.processInfo.environment["TL_TEST_FILTER"],
+                   let status = MatchesViewModel.StatusFilter(rawValue: filter.capitalized) {
+                    viewModel?.statusFilter = status
+                }
+                #endif
                 await viewModel?.load()
             }
         }

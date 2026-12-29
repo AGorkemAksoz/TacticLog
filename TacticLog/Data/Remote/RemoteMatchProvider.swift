@@ -15,15 +15,22 @@ import Foundation
 ///   Function rejects callers without a session).
 struct RemoteMatchProvider: MatchProviding {
     let transport: any FootballProxyTransport
+    /// Calendar timezone for day math and date parameters — the device zone
+    /// in production, injected in tests. The proxy forwards its identifier
+    /// to the provider, which live-verified interprets `date` in exactly
+    /// that timezone, so one `date` query answers one calendar day here.
+    let timeZone: TimeZone
     /// Ensures a Supabase session exists (anonymous is fine). Injected so
     /// the provider stays testable without an auth stack.
     let ensureSession: @Sendable () async -> Void
 
     init(
         transport: any FootballProxyTransport,
+        timeZone: TimeZone = .current,
         ensureSession: @escaping @Sendable () async -> Void = {}
     ) {
         self.transport = transport
+        self.timeZone = timeZone
         self.ensureSession = ensureSession
     }
 
@@ -39,22 +46,28 @@ struct RemoteMatchProvider: MatchProviding {
     /// keep only the app's enabled competitions client-side, which works
     /// wherever the provider allows the date at all.
     ///
+    /// Timezone strategy (fixes adjacent-day fixtures leaking into the
+    /// selected day): day arithmetic runs in the device calendar and each
+    /// local calendar day resolves to exactly one `date` query carrying
+    /// `timezone=<identifier>`. Live probes confirm the provider interprets
+    /// `date` boundaries in that timezone, so the query answers precisely
+    /// one calendar day here. Results are still re-filtered to the
+    /// requested local window so a provider that answered in another
+    /// calendar (or a stale shared cache entry) can never show Wednesday's
+    /// fixtures under Tuesday.
+    ///
     /// The provider answers one day per request; a `[from, to]` range
-    /// expands to one call per day (bounded by `maxDateWindowDays`). Days
-    /// the plan rejects (outside the current window) fail individually and
-    /// are skipped — only a wholly empty result rethrows, matching the
+    /// expands to one call per local day (bounded by `maxDateWindowDays`).
+    /// Days the plan rejects (outside the current window) fail individually
+    /// and are skipped — only a wholly empty result rethrows, matching the
     /// previous partial-success-beats-failure behaviour. Each call carries
-    /// only `{date}`, so the server cache key is normalized per day.
+    /// only `{date, timezone}`, so the server cache key is normalized per
+    /// (local day, timezone) pair.
     func matches(competitionID: Int?, from: Date?, to: Date?) async throws -> [FootballMatch] {
         await ensureSession()
 
-        // Day arithmetic happens in UTC: the proxy queries the provider
-        // with `timezone=UTC`, so a `date` value selects a UTC calendar day.
-        // A caller's local day (Matches tab) may span two UTC days in
-        // non-UTC timezones, and both are queried, so no fixture in the
-        // requested local day can be missed.
         var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "UTC") ?? .gmt
+        calendar.timeZone = timeZone
         let startDate = calendar.startOfDay(for: from ?? Date())
         // No upper date means "that same day" (the Matches tab is a
         // single-day view); a supplied range is expanded day by day.
@@ -68,6 +81,9 @@ struct RemoteMatchProvider: MatchProviding {
             guard let next = calendar.date(byAdding: .day, value: 1, to: cursor) else { break }
             cursor = next
         }
+        // Inclusive-to-midnight upper bound of the whole requested window,
+        // used to drop any fixture outside the selected local calendar day(s).
+        let windowEnd = calendar.date(byAdding: .day, value: 1, to: endDate) ?? endDate
 
         let allowedLeagues: Set<Int> =
             competitionID.map { [$0] } ?? Set(CompetitionConfig.enabled.map(\.providerLeagueID))
@@ -79,10 +95,14 @@ struct RemoteMatchProvider: MatchProviding {
             do {
                 let data = try await transport.fetch(
                     operation: "fixtures",
-                    params: ["date": Self.dayFormatter.string(from: day)]
+                    params: [
+                        "date": dayFormatter.string(from: day),
+                        "timezone": Self.providerTimezoneIdentifier(timeZone),
+                    ]
                 )
                 for fixture in APIFootballMapper.mapFixtures(data)
-                where allowedLeagues.contains(fixture.competition.id) && !seen.contains(fixture.id) {
+                where allowedLeagues.contains(fixture.competition.id) && !seen.contains(fixture.id)
+                    && fixture.kickoffDate >= startDate && fixture.kickoffDate < windowEnd {
                     seen.insert(fixture.id)
                     collected.append(fixture)
                 }
@@ -139,11 +159,35 @@ struct RemoteMatchProvider: MatchProviding {
     /// provider calls.
     static let maxDateWindowDays = 8
 
-    static let dayFormatter: DateFormatter = {
+    /// Formats dates in this provider's calendar timezone: the `date`
+    /// parameter must name a day in the same timezone `timezone` declares.
+    private var dayFormatter: DateFormatter {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.timeZone = timeZone
         formatter.dateFormat = "yyyy-MM-dd"
         return formatter
-    }()
+    }
+
+    /// The identifier the provider accepts: a real IANA name when the zone
+    /// has one, otherwise a "+HH:mm" offset (fixed GMT zones, or devices on
+    /// machines without an IANA zone) — mirrors the proxy's allow-list.
+    static func providerTimezoneIdentifier(_ timeZone: TimeZone) -> String {
+        if timeZone.identifier.contains("/") { return timeZone.identifier }
+        let seconds = timeZone.secondsFromGMT()
+        if seconds == 0 { return "UTC" }
+        let sign = seconds < 0 ? "-" : "+"
+        let magnitude = abs(seconds)
+        return String(format: "%@%02d:%02d", sign, magnitude / 3600, (magnitude % 3600) / 60)
+    }
+
+    /// Day string for `date` in an arbitrary zone (matches' parameter and
+    /// test assertions of what day a `Date` resolves to).
+    static func dayString(_ date: Date, timeZone: TimeZone) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: date)
+    }
 }

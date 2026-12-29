@@ -131,8 +131,16 @@ struct MatchCardView: View {
     }
 
     private var kickoffText: String {
+        Self.kickoffLabel(match.kickoffDate)
+    }
+
+    /// Kickoff wall-clock time in the device's local timezone, formatted
+    /// from the absolute kickoff instant — never derived from the screen's
+    /// selected day.
+    static func kickoffLabel(_ kickoff: Date, timeZone: TimeZone = .current) -> String {
         let formatter = DateFormatter()
+        formatter.timeZone = timeZone
         formatter.dateFormat = "HH:mm"
-        return formatter.string(from: match.kickoffDate)
+        return formatter.string(from: kickoff)
     }
 }

@@ -139,3 +139,94 @@ struct MatchesViewModelFilterTests {
         #expect(viewModel.errorMessage == nil)
     }
 }
+
+/// Selected-day wiring: the day stepper in MatchesRootView changes
+/// `selectedDate`, and every load must ask the provider for exactly the
+/// selected local calendar day — the adjacent-day bug lived in what the
+/// VM sends here combined with what the provider filters.
+@MainActor
+struct MatchesViewModelDateQueryTests {
+    private actor RecordingProvider: MatchProviding {
+        private(set) var queries: [(from: Date?, to: Date?)] = []
+        func matches(competitionID: Int?, from: Date?, to: Date?) async throws
+            -> [FootballMatch]
+        {
+            queries.append((from, to))
+            return []
+        }
+        func match(fixtureID: Int) async throws -> FootballMatch? { nil }
+        func lineups(fixtureID: Int) async throws -> MatchLineups? { nil }
+        func events(fixtureID: Int) async throws -> [MatchEvent] { [] }
+    }
+
+    @Test("loading queries exactly the selected local day and follows the stepper")
+    func selectedDayWindow() async throws {
+        let schema = Schema([
+            JournalRecord.self, NoteRecord.self, SnapshotRecord.self,
+            HalfTimeReviewRecord.self, PostMatchReviewRecord.self,
+            SyncCursorRecord.self,
+        ])
+        let container = try ModelContainer(
+            for: schema,
+            configurations: [ModelConfiguration(isStoredInMemoryOnly: true)]
+        )
+        let provider = RecordingProvider()
+        let viewModel = MatchesViewModel(
+            provider: provider, journalRepository: LocalJournalRepository(container: container))
+
+        func lastQuery(after previousCount: Int) async throws -> (from: Date?, to: Date?) {
+            for _ in 0..<200 {
+                let queries = await provider.queries
+                if queries.count > previousCount { return queries[queries.count - 1] }
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+            Issue.record("provider was never queried again")
+            return (nil, nil)
+        }
+
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .autoupdatingCurrent
+        // Fixed instants (no DST-edge days in December) so expectations are
+        // reproducible on any machine timezone.
+        viewModel.selectedDate = calendar.date(
+            from: DateComponents(year: 2026, month: 12, day: 29, hour: 14))!
+        let tuesday = try await lastQuery(after: 0)
+        #expect(tuesday.from == calendar.startOfDay(for: viewModel.selectedDate),
+                "the query opens at the selected day's local midnight")
+        let withinOneDay = try #require(tuesday.to).timeIntervalSince(tuesday.from!) < 86_400
+        #expect(withinOneDay, "the query window never crosses into the next local day")
+
+        // Day stepper: next day must re-query with the next day's window.
+        viewModel.selectedDate = calendar.date(byAdding: .day, value: 1, to: viewModel.selectedDate)!
+        let wednesday = try await lastQuery(after: 1)
+        let dayGap = calendar.dateComponents(
+            [.day], from: tuesday.from!, to: wednesday.from!).day
+        #expect(dayGap == 1, "the stepper shifts the queried window by exactly one local day")
+    }
+}
+
+/// Match Card kickoff label: always the absolute kickoff instant rendered
+/// in a timezone — never a string assembled from the screen's selected day.
+struct MatchCardKickoffLabelTests {
+    private func instant(_ iso: String) throws -> Date {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return try #require(f.date(from: iso))
+    }
+
+    @Test("kickoff renders in the given timezone's wall clock")
+    func localRendering() throws {
+        let istanbul = TimeZone(identifier: "Europe/Istanbul")!
+        let utc = TimeZone(identifier: "UTC")!
+        // 2026-12-29T19:30:00Z — a real Dec 29 Premier League kickoff.
+        let kickoff = try instant("2026-12-29T19:30:00Z")
+        #expect(MatchCardView.kickoffLabel(kickoff, timeZone: utc) == "19:30")
+        #expect(MatchCardView.kickoffLabel(kickoff, timeZone: istanbul) == "22:30",
+                "UTC+3 kickoff shown on the same calendar day in Istanbul")
+        // A fixture whose UTC date and local date differ: Dec 29 23:59Z is
+        // 02:59 Dec 30 in Istanbul — the label follows the instant, not any
+        // header date.
+        let late = try instant("2026-12-29T23:59:00Z")
+        #expect(MatchCardView.kickoffLabel(late, timeZone: istanbul) == "02:59")
+    }
+}

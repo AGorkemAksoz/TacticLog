@@ -448,6 +448,51 @@ test("valid parameter shapes across all five operations pass validation", () => 
   }
 });
 
+test("client timezone is forwarded on fixtures and isolates the shared cache", async () => {
+  // A device-local day query: date is the caller's calendar day and the
+  // timezone tells the provider how to interpret it. The cache key must
+  // carry both so two zones never share one entry.
+  const ist = validateOperation("fixtures", { date: "2026-12-29", timezone: "Europe/Istanbul" });
+  const utc = validateOperation("fixtures", { date: "2026-12-29", timezone: "UTC" });
+  const plain = validateOperation("fixtures", { date: "2026-12-29" });
+  assert.ok(ist.ok && utc.ok && plain.ok);
+  assert.ok(ist.ok && ist.request.params.timezone === "Europe/Istanbul");
+  assert.ok(ist.ok && ist.request.cacheKey.includes("timezone=Europe/Istanbul"));
+  assert.ok(utc.ok && utc.request.cacheKey.includes("timezone=UTC"));
+  assert.ok(plain.ok && !plain.request.cacheKey.includes("timezone")); // UTC added at call time
+  assert.notEqual(ist.ok && ist.request.cacheKey, utc.ok && utc.request.cacheKey);
+
+  const h = await harness();
+  h.provider.responses = [
+    { status: 200, body: h.provider.envelope([]) },
+    { status: 200, body: h.provider.envelope([]) },
+  ];
+  assert.equal((await h.invoke(body("fixtures", { date: "2026-12-29", timezone: "Europe/Istanbul" }))).status, 200);
+  assert.equal((await h.invoke(body("fixtures", { date: "2026-12-29", timezone: "UTC" }))).status, 200);
+  // Both hit the provider (no shared cache entry) and the client value wins
+  // over the server's UTC default.
+  assert.equal(h.provider.calls.length, 2);
+  assert.equal(h.provider.calls[0].url.searchParams.get("timezone"), "Europe/Istanbul");
+  assert.equal(h.provider.calls[1].url.searchParams.get("timezone"), "UTC");
+
+  for (
+    const bad of [
+      "Not A Zone",
+      "Europe/Istanbul?x=1",
+      "",
+      "Europe/",
+      "x".repeat(80),
+      "Mars/Olympus_Mons", // well-shaped but not a real IANA zone
+    ]
+  ) {
+    const badRes = await h.invoke(body("fixtures", { date: "2026-12-29", timezone: bad }));
+    assert.equal(badRes.status, 400, `timezone "${bad}" must be rejected`);
+  }
+  // timezone alone is not a filter — it must not unlock an unfiltered query.
+  const noFilter = await h.invoke(body("fixtures", { timezone: "Europe/Istanbul" }));
+  assert.equal(noFilter.status, 400);
+});
+
 test("upstream target is fixed: no user-controlled URL, key header only", async () => {
   const h = await harness();
   h.provider.responses = [{ status: 200, body: h.provider.envelope([]) }];
