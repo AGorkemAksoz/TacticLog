@@ -212,7 +212,7 @@ struct LiveProviderTests {
                     "skipped: provider rate limited (\(error))",
                     severity: .warning
                 )
-            case .unavailable, .dateOutsideProviderWindow:
+            case .unavailable, .dateOutsideProviderWindow, .quotaExhausted:
                 break // tolerated: provider outage/plan rejection surfaces typed
             }
         }
@@ -239,7 +239,7 @@ struct LiveProviderTests {
             switch error {
             case .rateLimited:
                 Issue.record("skipped: provider rate limited", severity: .warning)
-            case .unavailable, .dateOutsideProviderWindow:
+            case .unavailable, .dateOutsideProviderWindow, .quotaExhausted:
                 break // typed degradation, rendered by the UI banner
             }
         }

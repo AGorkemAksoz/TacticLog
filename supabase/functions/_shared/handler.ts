@@ -20,10 +20,12 @@ import {
   HL_COOLDOWN_KEY,
   HL_QUOTA_GUARD_REMAINING,
   HL_QUOTA_KEY,
+  secondsUntilUtcMidnight,
   shouldFallbackToHighlightly,
   shouldSkipAPIFootball,
 } from "./fallback.ts";
 import { hlServeRequest } from "./highlightly.ts";
+import { serveFixturesFromSeasonCache } from "./hl_season.ts";
 
 const CACHE_PREFIX = "football:cache:";
 const QUOTA_KEY = "provider:quota";
@@ -38,6 +40,10 @@ interface CacheEntry {
   /** Upstream that produced this payload. Absent on entries written before
    *  the Highlightly fallback existed → treated as "api-football". */
   provider?: ProviderID;
+  /** Highlightly season-cache answer where at least one competition could
+   *  not be refreshed — the client shows a notice instead of implying full
+   *  coverage. */
+  partial?: boolean;
   /** Logical expiry; between expiry and physical removal the entry may
    *  still be served as `stale` when the provider fails. */
   expiresAtMs: number;
@@ -73,6 +79,7 @@ function ok(entry: CacheEntry, freshness: "hit" | "miss" | "stale", request: Pro
       cached: freshness !== "miss",
       freshness,
       provider: entry.provider ?? "api-football",
+      partial: entry.partial === true ? true : undefined,
       data: entry.response,
       paging: entry.paging ?? null,
     }),
@@ -178,43 +185,97 @@ async function route(
         return { allowed: true, remaining: -1, retryAfterSeconds: 0 };
       });
 
-  const serveHighlightly = async (): Promise<HLServeResult | null> => {
+  type HLServeAttempt =
+    | { status: "served"; result: HLServeResult }
+    | { status: "blocked"; by: "quota" | "cooldown" };
+
+  const serveHighlightly = async (): Promise<HLServeAttempt> => {
     // HL gets the same fail-closed treatment as AF: cooldown after a 429,
     // quota guard before the last requests are spent on doomed queries.
     const hlCooldown = await safeGet<number>(HL_COOLDOWN_KEY);
-    if (hlCooldown !== null && hlCooldown > now()) return null;
+    if (hlCooldown !== null && hlCooldown > now()) return { status: "blocked", by: "cooldown" };
     const hlQuota = await safeGet<{ remainingDay: number | null }>(HL_QUOTA_KEY);
     if (hlQuota !== null && hlQuota.remainingDay !== null && hlQuota.remainingDay <= HL_QUOTA_GUARD_REMAINING) {
       log("highlightly quota guard active; fallback skipped");
-      return null;
+      return { status: "blocked", by: "quota" };
     }
-    return await hlServeRequest(deps, request);
+    return { status: "served", result: await hlServeRequest(deps, request) };
   };
   const rememberHLState = async (quota: QuotaSnapshot | null, kind?: string): Promise<void> => {
-    if (quota !== null) await safeSet(HL_QUOTA_KEY, quota, 3600, now() + 3600_000);
+    // Daily-quota state must not outlive the UTC day it describes: keep it
+    // until midnight so a spent day stays shut, and the reset day starts
+    // clean without an hour of stale pessimism in the other direction.
+    if (quota !== null) {
+      const toMidnight = secondsUntilUtcMidnight(now());
+      await safeSet(HL_QUOTA_KEY, quota, toMidnight, now() + toMidnight * 1000);
+    }
     if (kind === "rate_limited") {
       await safeSet(HL_COOLDOWN_KEY, now() + config.providerCooldownSeconds * 1000,
         config.providerCooldownSeconds, now() + config.providerCooldownSeconds * 1000);
     }
   };
+  const hlBlockedResponse = (by: "quota" | "cooldown"): Response =>
+    by === "quota"
+      ? errorResponse("quota_exhausted", "daily data limit reached; try again later",
+        ERROR_STATUS.quota_exhausted, true, secondsUntilUtcMidnight(now()))
+      : errorResponse("rate_limited", "highlightly provider cooling down", ERROR_STATUS.rate_limited, true,
+        config.providerCooldownSeconds);
+
+  // 3a. Season-cache route: out-of-window day queries (and HL-pinned day
+  // queries) are answered from shared per-league season lists, so browsing
+  // costs 0 HL requests while the lists are fresh. Results are not written
+  // to the per-day cache — the season entry IS the cache, and re-filtering
+  // it per request keeps kickoff-driven refreshes immediately visible.
+  const seasonRoute = request.operation === "fixtures"
+    && request.params.date !== undefined
+    && config.highlightlyApiKey.length > 0
+    && shouldSkipAPIFootball(request, config, now());
+  if (seasonRoute) {
+    const limit = await consumeUserBudget();
+    if (!limit.allowed) {
+      return errorResponse("rate_limited", "personal request budget exceeded", ERROR_STATUS.rate_limited, true,
+        limit.retryAfterSeconds);
+    }
+    const served = await serveFixturesFromSeasonCache(deps, request);
+    if (!served.ok) {
+      await rememberHLState(served.quota);
+      if (stale !== null) return ok(stale, "stale", request);
+      if (served.reason === "error") {
+        return errorResponse("provider_error", served.message, ERROR_STATUS.provider_error, true);
+      }
+      return hlBlockedResponse(served.reason);
+    }
+    await rememberHLState(served.quota);
+    const entry: CacheEntry = {
+      response: served.response, paging: null, provider: "highlightly",
+      partial: served.partial || undefined, expiresAtMs: now(),
+    };
+    if (limit.remaining >= 0) log(`${request.operation}: user budget remaining ${limit.remaining}`);
+    return ok(entry, served.refreshed ? "miss" : "hit", request);
+  }
 
   // 3b. Pinned Highlightly route (`provider: "highlightly"`): the client
-  // already knows this fixture came from HL — no AF attempt at all.
+  // already knows this fixture came from HL — no AF attempt at all. Day
+  // lists were already answered from the season cache above.
   if (request.providerRoute === "highlightly") {
     if (config.highlightlyApiKey.length === 0) {
       return errorResponse("provider_error", "highlightly provider is not configured", ERROR_STATUS.provider_error, false);
     }
-    const served = await serveHighlightly();
-    if (served === null) {
+    const attempt = await serveHighlightly();
+    if (attempt.status === "blocked") {
       if (stale !== null) return ok(stale, "stale", request);
-      return errorResponse("rate_limited", "highlightly provider cooling down", ERROR_STATUS.rate_limited, true,
-        secondsUntilUtcMidnight(now()));
+      return hlBlockedResponse(attempt.by);
     }
+    const served = attempt.result;
     if (!served.ok) {
       await rememberHLState(served.outcome.quota, served.outcome.kind);
       if (stale !== null) return ok(stale, "stale", request);
       if (served.outcome.kind === "rate_limited") {
         return errorResponse("rate_limited", served.outcome.message, ERROR_STATUS.rate_limited, true, served.outcome.retryAfterSeconds);
+      }
+      if (served.outcome.kind === "quota") {
+        return errorResponse("quota_exhausted", served.outcome.message, ERROR_STATUS.quota_exhausted, true,
+          served.outcome.retryAfterSeconds ?? secondsUntilUtcMidnight(now()));
       }
       if (served.outcome.kind === "timeout") {
         return errorResponse("provider_timeout", served.outcome.message, ERROR_STATUS.provider_timeout, true);
@@ -223,7 +284,8 @@ async function route(
     }
     await rememberHLState(served.quota);
     const limit = await consumeUserBudget();
-    const ttl = ttlSecondsFor(request.operation, served.response, request.matchStatusHint, config.ttlOverrides);
+    const ttl = served.ttlHintSeconds
+      ?? ttlSecondsFor(request.operation, served.response, request.matchStatusHint, config.ttlOverrides);
     const entry: CacheEntry = {
       response: served.response, paging: null, provider: "highlightly", expiresAtMs: now() + ttl * 1000,
     };
@@ -291,12 +353,17 @@ async function route(
   // quota, 429/5xx, timeouts and successful-but-empty lists may still be
   // answered by HL; 400/401/403 never are. A HL success is cached under the
   // same request key (provider-tagged) so later requests don't re-spend HL.
+  let hlBlockedBy: "quota" | "cooldown" | null = null;
   if (shouldFallbackToHighlightly(request, config, outcome)) {
-    const served = await serveHighlightly();
-    if (served !== null) {
+    const attempt = await serveHighlightly();
+    if (attempt.status === "blocked") {
+      hlBlockedBy = attempt.by;
+    } else {
+      const served = attempt.result;
       if (served.ok) {
         await rememberHLState(served.quota);
-        const ttl = ttlSecondsFor(request.operation, served.response, request.matchStatusHint, config.ttlOverrides);
+        const ttl = served.ttlHintSeconds
+          ?? ttlSecondsFor(request.operation, served.response, request.matchStatusHint, config.ttlOverrides);
         const hlEntry: CacheEntry = {
           response: served.response, paging: null, provider: "highlightly", expiresAtMs: now() + ttl * 1000,
         };
@@ -305,6 +372,8 @@ async function route(
         return ok(hlEntry, "miss", request);
       }
       await rememberHLState(served.outcome.quota, served.outcome.kind);
+      if (served.outcome.kind === "quota") hlBlockedBy = "quota";
+      if (served.outcome.kind === "rate_limited") hlBlockedBy = "cooldown";
       log(`highlightly fallback failed (${served.outcome.kind}): ${served.outcome.message}`);
     }
   }
@@ -312,6 +381,14 @@ async function route(
   // 7. Serve the API-Football outcome (success cached; errors pass through).
   if (!outcome.ok) {
     if (stale !== null) return ok(stale, "stale", request);
+    // The HL fallback exists precisely so an AF hiccup does not become a
+    // user-facing dead end; when HL is the side that cannot answer because
+    // its daily quota is spent, say so — with the real retry time — rather
+    // than echoing the (misleading) AF error.
+    if (hlBlockedBy === "quota") {
+      return errorResponse("quota_exhausted", "daily data limit reached; try again later",
+        ERROR_STATUS.quota_exhausted, true, secondsUntilUtcMidnight(now()));
+    }
     if (outcome.kind === "rate_limited") {
       return errorResponse("rate_limited", outcome.message, ERROR_STATUS.rate_limited, true, outcome.retryAfterSeconds);
     }
@@ -342,10 +419,7 @@ async function route(
   return ok(entry, "miss", request);
 }
 
-export function secondsUntilUtcMidnight(nowMs: number): number {
-  const d = new Date(nowMs);
-  const midnight = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1);
-  return Math.max(1, Math.round((midnight - nowMs) / 1000));
-}
+/** Re-exported for callers/tests; the policy itself lives in fallback.ts. */
+export { secondsUntilUtcMidnight } from "./fallback.ts";
 
 export type { CacheEntry, ProviderRequest };

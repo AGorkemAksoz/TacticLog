@@ -127,6 +127,24 @@ export function utcDateOffset(nowMs: number, days: number): string {
   return new Date(nowMs + days * 86_400_000).toISOString().slice(0, 10);
 }
 
+/** Whole seconds from `nowMs` until the next UTC midnight — the reset
+ *  boundary of both providers' daily quotas (assumption for Highlightly,
+ *  observed headers reset with the UTC day). Used as the lifetime of quota
+ *  state so a spent day cannot leak into the next one. */
+export function secondsUntilUtcMidnight(nowMs: number): number {
+  const d = new Date(nowMs);
+  const midnight = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1);
+  return Math.max(1, Math.round((midnight - nowMs) / 1000));
+}
+
+/** Highlightly season year for a calendar date: the European season running
+ *  August → May, named by its starting year (2027-01-06 → 2026). Dates in
+ *  January–July belong to the season that started the previous August. */
+export function hlSeasonForDate(dateStr: string): number {
+  const [year, month] = dateStr.split("-").map(Number);
+  return month >= 8 ? year : year - 1;
+}
+
 // ---------------------------------------------------------------------------
 // Calendar-day ↔ UTC date math for the HL `date` (UTC-bucketed) filter.
 // ---------------------------------------------------------------------------

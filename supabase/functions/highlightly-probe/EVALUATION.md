@@ -38,6 +38,11 @@ Findings:
   → IDs must be hardcoded per competition exactly like API-Football's 203/39/2.
 - `season` semantics match API-Football (European season = starting year;
   season 2026 spans Aug 2026 → May 2027 — verified by returned fixture dates).
+- **Fixture counts are what HL lists, not the fixture calendar**: the PL 2026
+  season feed totals `totalCount=340` while a real Premier League season has
+  380 fixtures — HL simply lists fewer. Our season cache therefore treats a
+  league's own `pagination.totalCount` as the completeness oracle (unique ids
+  == totalCount), never an expected schedule count.
 - Every response carries `plan: {tier: "BASIC", message: "All data available
   with current plan."}`. **No coverage gating or hidden results were observed
   on any endpoint under Basic** for these competitions, incl. historical
@@ -325,9 +330,14 @@ Rules that shipped:
   server-side to the requested *local* day, queried as the 1–2 UTC dates that
   day spans (`/matches` rejects `from`/`to`).
 - **Quota guard**: `x-ratelimit-requests-remaining` is tracked in the cache
-  table; remaining ≤ 2 opens a cooldown until the next UTC midnight
-  (fail-closed), so a depleted HL day degrades to today's behaviour instead
-  of erroring.
+  table (`highlightly:quota`, kept until the assumed 00:00 UTC reset). Two
+  failure classes are kept apart: a 429 whose remaining-count header shows
+  the **daily** quota spent blocks HL until the reset (`quota_exhausted`, and
+  a budget check refuses any refresh the remaining quota cannot finish),
+  while a 429 that still shows daily headroom is a short throttle — a brief
+  cooldown (`highlightly:cooldown-until`, Retry-After header or 60 s), not a
+  day-long lockout. A depleted HL day degrades to cached answers or today's
+  behaviour instead of erroring.
 - **Provider tagging**: every success envelope carries `provider`; HL-served
   cache keys are `@hl`-suffixed (legacy AF keys unchanged). Clients must keep
   ids in their provider's space: `FootballMatch.provider` is threaded through
@@ -346,7 +356,9 @@ second call `cached: true`; pinned HL `fixtureDetail` returned the fixture
 with lineups (0 events — a not-started match). Test suites: TS 58/58
 (`fallback.test.ts` uses real captured HL payloads), Swift 125/125.
 
-Remaining caveat: one Jan 6 "PL" entry (Ipswich–Coventry) looks like an
-HL league mis-attribution rather than a Premier League fixture — worth a
-spot-check when the date arrives; ids/normalization are otherwise exact.
-`highlightly-probe` is read-only and can be undeployed at any time.
+Remaining caveat: none known. (An earlier note suspected the Jan 6
+"Ipswich–Coventry" entry of being a league mis-attribution; the follow-up
+review found no mis-attribution — HL serves exactly what its own league
+season feed lists. See the §2 note on 340-vs-380 season counts, which is a
+coverage difference, not a mapping bug.) `highlightly-probe` is read-only and
+can be undeployed at any time.

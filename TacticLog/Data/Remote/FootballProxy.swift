@@ -7,6 +7,16 @@ import Supabase
 struct ProxyResponse {
     let data: Data
     let provider: MatchDataProviderID
+    /// The proxy could not refresh every competition for this answer (stale
+    /// or missing league data) — show the list with a notice, not as full
+    /// coverage.
+    let partial: Bool
+
+    init(data: Data, provider: MatchDataProviderID, partial: Bool = false) {
+        self.data = data
+        self.provider = provider
+        self.partial = partial
+    }
 }
 
 /// Football proxy transport boundary.
@@ -28,6 +38,9 @@ struct ProxyEnvelope: Decodable {
     let paging: JSONValue?
     /// Absent on envelopes written before the Highlightly fallback existed.
     let provider: String?
+    /// Absent (nil) on complete answers; true when a competition in the
+    /// answer could not be refreshed (season-cache degradation).
+    let partial: Bool?
 }
 
 /// Normalized error envelope: `{ "error": { "code": … } }`.
@@ -49,6 +62,11 @@ enum ProxyErrorMapper {
         switch code {
         case "rate_limited":
             return .rateLimited
+        case "quota_exhausted":
+            // The upstream's daily quota is spent with nothing cached to
+            // serve: its own state, not the generic failure and not a
+            // date-window problem (the date IS answerable tomorrow).
+            return .quotaExhausted
         case "provider_error":
             // The free plan answers out-of-window date queries with
             // "try from <d1> to <d2>" — a deterministic plan restriction,
@@ -58,8 +76,8 @@ enum ProxyErrorMapper {
             }
             return .unavailable
         default:
-            // unauthorized / quota_exhausted / provider_* / internal all mean
-            // "no data right now"; the offline mock keeps the UI useful.
+            // unauthorized / provider_* / internal all mean "no data right
+            // now"; the offline mock keeps the UI useful.
             return .unavailable
         }
     }
@@ -88,7 +106,8 @@ struct SupabaseFootballProxyTransport: FootballProxyTransport {
             )
             return ProxyResponse(
                 data: try envelope.data.encodedData(),
-                provider: MatchDataProviderID(rawValue: envelope.provider ?? "") ?? .apiFootball
+                provider: MatchDataProviderID(rawValue: envelope.provider ?? "") ?? .apiFootball,
+                partial: envelope.partial == true
             )
         } catch {
             throw Self.classify(error)

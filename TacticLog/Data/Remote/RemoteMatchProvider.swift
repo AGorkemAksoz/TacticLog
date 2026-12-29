@@ -65,7 +65,14 @@ struct RemoteMatchProvider: MatchProviding {
     // MARK: - MatchProviding
 
     func matches(competitionID: Int?, on day: Date) async throws -> [FootballMatch] {
-        try await matches(competitionID: competitionID, on: day, provider: .apiFootball)
+        try await matchesResult(competitionID: competitionID, on: day).matches
+    }
+
+    /// The two-argument fetch carries the envelope's completeness marker
+    /// (unlike the extension default, which cannot know about it), so the
+    /// view model sees `partial` exactly as the proxy answered it.
+    func matchesResult(competitionID: Int?, on day: Date) async throws -> MatchDayResult {
+        try await matchesResult(competitionID: competitionID, on: day, provider: .apiFootball)
     }
 
     /// Fixture discovery is exactly one `fixtures?date=` request for the
@@ -99,6 +106,13 @@ struct RemoteMatchProvider: MatchProviding {
     /// `.dateOutsideProviderWindow`) propagate untouched: one day, one
     /// answer, no silent day-substitution.
     func matches(competitionID: Int?, on day: Date, provider: MatchDataProviderID) async throws -> [FootballMatch] {
+        try await matchesResult(competitionID: competitionID, on: day, provider: provider).matches
+    }
+
+    /// Day fetch carrying the envelope's completeness marker: the season
+    /// cache answers degraded days (`partial: true`) when one competition
+    /// could not be refreshed.
+    func matchesResult(competitionID: Int?, on day: Date, provider: MatchDataProviderID) async throws -> MatchDayResult {
         await ensureSession()
 
         var calendar = Calendar(identifier: .gregorian)
@@ -116,12 +130,13 @@ struct RemoteMatchProvider: MatchProviding {
 
         let allowedLeagues: Set<Int> =
             competitionID.map { [$0] } ?? Set(CompetitionConfig.enabled.map(\.providerLeagueID))
-        return APIFootballMapper.mapFixtures(response.data, provider: response.provider)
+        let fixtures = APIFootballMapper.mapFixtures(response.data, provider: response.provider)
             .filter { fixture in
                 allowedLeagues.contains(fixture.competition.id)
                     && fixture.kickoffDate >= dayStart && fixture.kickoffDate < windowEnd
             }
             .sorted { $0.kickoffDate < $1.kickoffDate }
+        return MatchDayResult(matches: fixtures, partial: response.partial)
     }
 
     func match(fixtureID: Int) async throws -> FootballMatch? {

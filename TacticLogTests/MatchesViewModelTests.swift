@@ -268,6 +268,8 @@ private actor ScriptedProvider: MatchProviding {
         var delayNanoseconds: UInt64 = 0
         var fixtures: [FootballMatch] = []
         var error: (any Error)?
+        /// Mirrors the proxy's degraded (partial) day answers.
+        var partial = false
     }
 
     private(set) var queriedDays: [Date] = []
@@ -279,6 +281,10 @@ private actor ScriptedProvider: MatchProviding {
     func setDefault(_ response: Response) { defaultResponse = response }
 
     func matches(competitionID: Int?, on day: Date) async throws -> [FootballMatch] {
+        try await matchesResult(competitionID: competitionID, on: day).matches
+    }
+
+    func matchesResult(competitionID: Int?, on day: Date) async throws -> MatchDayResult {
         let dayKey = Self.dayString(day)
         queriedDays.append(day)
         let response = responses[dayKey] ?? defaultResponse
@@ -289,7 +295,7 @@ private actor ScriptedProvider: MatchProviding {
             throw error
         }
         if let error = response.error { throw error }
-        return response.fixtures
+        return MatchDayResult(matches: response.fixtures, partial: response.partial)
     }
 
     func match(fixtureID: Int) async throws -> FootballMatch? { nil }
@@ -578,6 +584,50 @@ struct MatchesViewModelLifecycleTests {
         #expect(viewModel.matches.isEmpty,
                 "no sample/mock fixtures stand in for a live session's failure")
         #expect(viewModel.phase == .failed(message: "Could not load matches. Please try again."))
+    }
+
+    // 8b. Upstream daily quota: its own state, not "failed", not date-window.
+    @Test("a quota_exhausted day shows the daily-limit state, not a generic failure")
+    func quotaExhaustedShowsDailyLimit() async throws {
+        let provider = ScriptedProvider()
+        await provider.setDefault(ScriptedProvider.Response(
+            error: MatchProviderError.quotaExhausted))
+        let viewModel = try makeViewModel(provider: provider)
+        await viewModel.load()
+        #expect(viewModel.phase == .dailyLimit)
+        #expect(viewModel.matches.isEmpty)
+    }
+
+    @Test("a partial day keeps its fixtures and flags the degradation notice")
+    func partialDayMarksViewModel() async throws {
+        let provider = ScriptedProvider()
+        await provider.setDefault(ScriptedProvider.Response(
+            fixtures: [makeMatch(id: 960, kickoff: kickoff(on: machineDay(), hour: 12))],
+            partial: true
+        ))
+        let viewModel = try makeViewModel(provider: provider)
+        viewModel.statusFilter = .upcoming
+        await viewModel.load()
+        #expect(viewModel.phase == .loaded)
+        #expect(viewModel.isPartialDay,
+                "the degraded answer must show the notice, not full coverage")
+    }
+
+    @Test("a complete day clears a previous partial marker")
+    func partialMarkerResetsBetweenLoads() async throws {
+        let provider = ScriptedProvider()
+        await provider.setDefault(ScriptedProvider.Response(
+            fixtures: [makeMatch(id: 961, kickoff: kickoff(on: machineDay(), hour: 12))],
+            partial: true
+        ))
+        let viewModel = try makeViewModel(provider: provider)
+        await viewModel.load()
+        #expect(viewModel.isPartialDay)
+        await provider.setDefault(ScriptedProvider.Response(
+            fixtures: [makeMatch(id: 962, kickoff: kickoff(on: machineDay(), hour: 15))]
+        ))
+        await viewModel.load()
+        #expect(!viewModel.isPartialDay)
     }
 
     // 9 + 10. Provider-restricted dates: explicit state, zero requests.

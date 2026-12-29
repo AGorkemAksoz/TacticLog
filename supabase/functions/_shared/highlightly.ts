@@ -17,12 +17,19 @@ import {
   AF_LEAGUE_NAMES,
   HL_LEAGUE_IDS,
   localDayBounds,
-  utcDatesForLocalDay,
+  secondsUntilUtcMidnight,
 } from "./fallback.ts";
 
 const HL_BASE = "https://soccer.highlightly.net";
 const HL_PAGE_LIMIT = 100;
 const HL_MAX_PAGES = 5; // safety valve: a league-date query is single-page in practice
+
+/** Detail responses for kickoffs further out than this skip the lineups
+ *  side-request (lineups appear 20–40 min before kickoff, so calling
+ *  `/lineups` early spends quota for an empty answer) and are cached longer. */
+export const HL_LINEUP_WINDOW_MS = 2 * 60 * 60_000;
+/** Cache TTL applied to such far-future HL detail payloads (12 h). */
+export const HL_FAR_FUTURE_DETAIL_TTL_SECONDS = 12 * 3600;
 
 // ---------------------------------------------------------------------------
 // Raw HL shapes (only the fields the normalizer reads).
@@ -33,7 +40,7 @@ interface HLTeamRef {
   name?: string;
   logo?: string;
 }
-interface HLFixture {
+export interface HLFixture {
   id?: number;
   date?: string;
   round?: string | null;
@@ -131,7 +138,25 @@ export async function hlFetch(
 
   const quota = parseHLQuota(res.headers, deps.now());
   if (res.status === 429) {
-    return { ok: false, kind: "rate_limited", message: "highlightly rate limit reached", retryAfterSeconds: 60, httpStatus: 429, quota };
+    // Two very different 429s: the daily quota spent (remaining hits 0 —
+    // pointless to retry before the next UTC day) versus a short per-minute
+    // throttle (retry soon). Treat them apart so state and clients back off
+    // by the right amount.
+    if (quota?.remainingDay === 0) {
+      return {
+        ok: false, kind: "quota",
+        message: "highlightly daily quota exhausted",
+        retryAfterSeconds: secondsUntilUtcMidnight(deps.now()),
+        httpStatus: 429, quota,
+      };
+    }
+    const headerRetry = Number(res.headers.get("retry-after") ?? "");
+    return {
+      ok: false, kind: "rate_limited",
+      message: "highlightly rate limit reached",
+      retryAfterSeconds: Number.isFinite(headerRetry) && headerRetry > 0 ? headerRetry : 60,
+      httpStatus: 429, quota,
+    };
   }
   if (!res.ok) {
     return { ok: false, kind: "error", message: `highlightly returned HTTP ${res.status}`, httpStatus: res.status, quota };
@@ -312,11 +337,13 @@ export type HLListResult =
   | { ok: false; outcome: HLOutcome & { ok: false } };
 
 /**
- * Query `leagueId + date` for every UTC date the requested local day spans
- * (1–2 queries), paginate past `totalCount` defensively, de-dupe by id and
- * keep only kickoffs inside the local day — HL buckets its `date` filter by
- * UTC while the client asked in its own timezone (spike: ordering is also
- * not date-sorted on busy days, hence the pagination loop).
+ * Query `leagueId + date + timezone` once — HL buckets the `date` filter in
+ * the caller's timezone when `timezone` is supplied (spike §3: day-bucketing
+ * verified exact), so the requested local calendar day is answered directly
+ * instead of by the 1–2 UTC dates it spans. Pagination and de-dupe stay as a
+ * defensive measure (HL ordering is not reliably date-ascending, spike §4),
+ * and results are re-filtered to the local day so a mis-bucketed page can
+ * never leak neighboring days into the answer.
  */
 export async function hlFixturesForLocalDay(
   deps: FunctionDeps,
@@ -326,30 +353,28 @@ export async function hlFixturesForLocalDay(
   hlLeagueID: number,
 ): Promise<HLListResult> {
   const bounds = localDayBounds(dateStr, timezone);
-  const dates = utcDatesForLocalDay(dateStr, timezone);
   const byID = new Map<number, HLFixture>();
   let lastQuota: QuotaSnapshot | null = null;
 
-  for (const date of dates) {
-    for (let page = 0; page < HL_MAX_PAGES; page++) {
-      const offset = page * HL_PAGE_LIMIT;
-      const outcome = await hlFetch(deps, "/matches", {
-        leagueId: String(hlLeagueID),
-        date,
-        limit: String(HL_PAGE_LIMIT),
-        offset: String(offset),
-      });
-      if (!outcome.ok) return { ok: false, outcome };
-      if (outcome.quota) lastQuota = outcome.quota;
-      const data = Array.isArray(outcome.data) ? outcome.data as HLFixture[] : [];
-      for (const fixture of data) {
-        if (typeof fixture.id === "number") byID.set(fixture.id, fixture);
-      }
-      const total = outcome.pagination?.totalCount;
-      if (data.length === 0 || data.length < HL_PAGE_LIMIT) break;
-      if (typeof total === "number" && offset + data.length >= total) break;
-      if (outcome.pagination === null) break; // no paging metadata: assume single page
+  for (let page = 0; page < HL_MAX_PAGES; page++) {
+    const offset = page * HL_PAGE_LIMIT;
+    const outcome = await hlFetch(deps, "/matches", {
+      leagueId: String(hlLeagueID),
+      date: dateStr,
+      timezone,
+      limit: String(HL_PAGE_LIMIT),
+      offset: String(offset),
+    });
+    if (!outcome.ok) return { ok: false, outcome };
+    if (outcome.quota) lastQuota = outcome.quota;
+    const data = Array.isArray(outcome.data) ? outcome.data as HLFixture[] : [];
+    for (const fixture of data) {
+      if (typeof fixture.id === "number") byID.set(fixture.id, fixture);
     }
+    const total = outcome.pagination?.totalCount;
+    if (data.length === 0 || data.length < HL_PAGE_LIMIT) break;
+    if (typeof total === "number" && offset + data.length >= total) break;
+    if (outcome.pagination === null) break; // no paging metadata: assume single page
   }
 
   const fixtures = [...byID.values()]
@@ -370,7 +395,15 @@ export async function hlFixturesForLocalDay(
 // ---------------------------------------------------------------------------
 
 export type HLServeResult =
-  | { ok: true; response: unknown; quota: QuotaSnapshot | null }
+  | {
+    ok: true;
+    response: unknown;
+    quota: QuotaSnapshot | null;
+    /** Set when the answer deliberately degraded (e.g. far-future detail
+     *  served without lineups): the handler caches this long instead of
+     *  running the status-based TTL policy. */
+    ttlHintSeconds?: number;
+  }
   | { ok: false; outcome: HLOutcome & { ok: false } };
 
 /** Answer a (validated) request entirely from Highlightly, normalized into
@@ -431,7 +464,10 @@ export async function hlServeRequest(
 
   // fixtureDetail: match entry (with events embedded) plus lineups when the
   // side is known to exist yet (pre-match lineups legitimately come back
-  // empty, so a lineup failure must not sink the whole detail).
+  // empty, so a lineup failure must not sink the whole detail). Far-future
+  // kickoffs skip the lineups call entirely — it can only answer empty —
+  // and the degraded payload is cached long, halving the detail's HL cost
+  // for scheduled matches.
   const detail = await hlFetch(deps, `/matches/${fixtureID}`, {});
   record(detail.ok ? detail.quota : detail.quota);
   if (!detail.ok) return { ok: false, outcome: detail };
@@ -439,16 +475,26 @@ export async function hlServeRequest(
   const entry = entries.find((e) => e && typeof e === "object" && e.id !== undefined);
   if (!entry) return { ok: true, response: [], quota: lastQuota() }; // unknown to HL
 
-  const lineups = await hlFetch(deps, `/lineups/${fixtureID}`, {});
-  record(lineups.ok ? lineups.quota : lineups.quota);
-  const lineupsPayload = lineups.ok ? lineups.data : null;
+  const kickoffMs = entry.date === undefined ? Number.NaN : Date.parse(entry.date);
+  const farFuture = Number.isFinite(kickoffMs) && kickoffMs - deps.now() > HL_LINEUP_WINDOW_MS;
+  let lineupsPayload: unknown | null = null;
+  if (!farFuture) {
+    const lineups = await hlFetch(deps, `/lineups/${fixtureID}`, {});
+    record(lineups.ok ? lineups.quota : lineups.quota);
+    lineupsPayload = lineups.ok ? lineups.data : null;
+  }
   const afLeagueID = entry.league?.id !== undefined ? hlToAFLeagueID(entry.league.id) : null;
   if (afLeagueID === null) {
     // Unmapped league: keep HL's own id — the client's competition filter
     // simply drops the fixture rather than mislabeling it.
     deps.log(`highlightly detail ${fixtureID}: league ${entry.league?.id} not mapped to an AF id`);
   }
-  return { ok: true, response: [hlDetailToAF(entry, afLeagueID ?? (entry.league?.id ?? 0), lineupsPayload)], quota: lastQuota() };
+  return {
+    ok: true,
+    response: [hlDetailToAF(entry, afLeagueID ?? (entry.league?.id ?? 0), lineupsPayload)],
+    quota: lastQuota(),
+    ttlHintSeconds: farFuture ? HL_FAR_FUTURE_DETAIL_TTL_SECONDS : undefined,
+  };
 }
 
 function hlToAFLeagueID(hlLeagueID: number): number | null {

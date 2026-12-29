@@ -12,9 +12,11 @@ private actor FakeTransport: FootballProxyTransport {
     var calls: [(operation: String, params: [String: String])] = []
 
     func respond(
-        _ data: String, for key: String = "*", provider: MatchDataProviderID = .apiFootball
+        _ data: String, for key: String = "*",
+        provider: MatchDataProviderID = .apiFootball, partial: Bool = false
     ) {
-        responses[key] = .success(ProxyResponse(data: Data(data.utf8), provider: provider))
+        responses[key] = .success(
+            ProxyResponse(data: Data(data.utf8), provider: provider, partial: partial))
     }
 
     func fail(with error: any Error, for key: String = "*") {
@@ -472,6 +474,25 @@ struct RemoteMatchProviderTests {
         #expect(Set(calls[0].params.keys) == ["date", "timezone"])
     }
 
+    @Test("a degraded proxy answer marks the day partial, fixtures intact")
+    func partialDayPropagates() async throws {
+        let transport = FakeTransport()
+        await transport.respond(Self.discoveryJSON, for: "fixtures", partial: true)
+        let result = try await makeProvider(transport).matchesResult(
+            competitionID: nil, on: day("2026-12-28").from)
+        #expect(result.partial, "the season-cache degradation marker reaches the caller")
+        #expect(!result.matches.isEmpty)
+    }
+
+    @Test("a complete proxy answer leaves the day unmarked")
+    func completeDayIsNotPartial() async throws {
+        let transport = FakeTransport()
+        await transport.respond(Self.discoveryJSON, for: "fixtures")
+        let result = try await makeProvider(transport).matchesResult(
+            competitionID: nil, on: day("2026-12-28").from)
+        #expect(!result.partial)
+    }
+
     @Test("date results are filtered to the enabled competitions; explicit filter narrows further")
     func competitionFiltering() async throws {
         let transport = FakeTransport()
@@ -540,17 +561,16 @@ struct RemoteMatchProviderTests {
         #expect(calls[0].params["date"] == "2027-01-10")
     }
 
-    @Test("provider quota exhaustion surfaces as a typed error, not a crash")
+    @Test("provider quota exhaustion surfaces as its own typed error")
     func quotaError() async throws {
         let transport = FakeTransport()
-        await transport.fail(with: MatchProviderError.unavailable) // quota_exhausted maps here
+        await transport.fail(with: MatchProviderError.quotaExhausted)
         do {
             _ = try await makeProvider(transport).matches(competitionID: nil, on: .now)
             Issue.record("expected a typed provider error")
         } catch let error as MatchProviderError {
-            if case .unavailable = error { } else {
-                Issue.record("expected .unavailable, got \(error)")
-            }
+            #expect(error == .quotaExhausted,
+                    "the daily-limit case must survive the provider untouched")
         }
     }
 
@@ -643,7 +663,7 @@ struct ProxyErrorMappingTests {
     @Test("Normalized proxy codes map onto MatchProviderError")
     func mapping() throws {
         #expect(ProxyErrorMapper.map(code: "rate_limited", message: nil) == .rateLimited)
-        #expect(ProxyErrorMapper.map(code: "quota_exhausted", message: nil) == .unavailable)
+        #expect(ProxyErrorMapper.map(code: "quota_exhausted", message: nil) == .quotaExhausted)
         #expect(ProxyErrorMapper.map(code: "provider_error", message: nil) == .unavailable)
         #expect(ProxyErrorMapper.map(code: "unauthorized", message: nil) == .unavailable)
         #expect(ProxyErrorMapper.map(code: "anything-else", message: nil) == .unavailable)
@@ -661,7 +681,9 @@ struct ProxyErrorMappingTests {
         let classified = SupabaseFootballProxyTransport.classify(
             FunctionsError.httpError(code: 503, data: body)
         )
-        #expect(classified == .unavailable)
+        // The upstream's daily quota spent with nothing cached: its own
+        // error case, distinct from a generic outage or the date window.
+        #expect(classified == .quotaExhausted)
 
         let limited = Data(#"{ "error": { "code": "rate_limited", "retryable": true } }"#.utf8)
         #expect(
@@ -670,6 +692,23 @@ struct ProxyErrorMappingTests {
         )
         // Non-envelope failures (network, decode) stay unavailable.
         #expect(SupabaseFootballProxyTransport.classify(URLError(.timedOut)) == .unavailable)
+    }
+
+    @Test("a success envelope's partial flag decodes; older envelopes stay complete")
+    func envelopePartialDecoding() throws {
+        let degraded = Data("""
+        { "operation": "fixtures", "cached": false, "freshness": "miss",
+          "provider": "highlightly", "partial": true, "data": [], "paging": null }
+        """.utf8)
+        let envelope = try JSONDecoder().decode(ProxyEnvelope.self, from: degraded)
+        #expect(envelope.partial == true)
+        #expect(envelope.provider == "highlightly")
+
+        // Envelopes written before the season cache have no field at all.
+        let legacy = Data("""
+        { "operation": "fixtures", "cached": true, "freshness": "hit", "data": [], "paging": null }
+        """.utf8)
+        #expect(try JSONDecoder().decode(ProxyEnvelope.self, from: legacy).partial == nil)
     }
 }
 

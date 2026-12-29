@@ -172,6 +172,15 @@ const hlFixture = (id: number, isoDate: string, description = "Not started") => 
 // AF answers plan-window rejections as HTTP 200 with a populated errors map.
 const afWindowError = { status: 200, body: { errors: { requests: "Free plans do not have access to this date, try from 2026-12-28 to 2026-12-30." }, results: 0, response: [] } };
 
+/** Route stub answering the season cache's paged `/matches?leagueId&season`
+ *  requests with provable pagination (a `limit`-sized window over the list). */
+function hlSeasonStub(allFixtures: unknown[], pageSize = 100) {
+  return (url: URL) => {
+    const offset = Number(url.searchParams.get("offset") ?? "0");
+    return hlBody(allFixtures.slice(offset, offset + pageSize), { totalCount: allFixtures.length, offset, limit: pageSize });
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Pure policy: shouldFallbackToHighlightly / shouldSkipAPIFootball
 // ---------------------------------------------------------------------------
@@ -302,10 +311,14 @@ test("E2E: AF window rejection falls back to HL and tags the envelope", async ()
 });
 
 test("E2E: date outside the AF window skips AF entirely when HL is configured", async () => {
-  const h = harness({ hl: () => hlBody([hlFixture(1318361, "2027-01-02T17:00:00.000Z")]) });
+  const season = [hlFixture(1318361, "2027-01-02T17:00:00.000Z")];
+  const h = harness({ hl: (url) => url.searchParams.has("season") ? hlSeasonStub(season)(url) : hlBody(season) });
   const { json } = await h.invoke("fixtures", { date: "2027-01-02", timezone: "Europe/Istanbul", league: "203" });
   assert.equal(json.provider, "highlightly");
+  assert.equal(json.data.length, 1);
   assert.equal(h.calls.some((c) => c.url.host.includes("api-sports")), false);
+  assert.equal(h.countHL(), 1); // one paged season load — no per-date queries at all
+  assert.equal(h.calls.every((c) => c.url.searchParams.get("season") === "2026"), true);
 });
 
 test("E2E: AF success with fixtures never spends a HL call", async () => {
@@ -356,38 +369,40 @@ test("E2E: pinned highlightly detail normalizes captured events+lineups without 
   assert.equal(h.calls.some((c) => c.url.host.includes("api-sports")), false);
 });
 
-test("E2E: pinned HL and auto requests use different cache keys", async () => {
-  const h = harness({
-    hl: () => hlBody([hlFixture(1318361, "2027-01-02T17:00:00.000Z")]),
-  });
+test("E2E: pinned HL and auto day requests share one season load", async () => {
+  const season = [hlFixture(1318361, "2027-01-02T17:00:00.000Z")];
+  const h = harness({ hl: (url) => url.searchParams.has("season") ? hlSeasonStub(season)(url) : hlBody(season) });
   const a = await h.invoke("fixtures", { date: "2027-01-02", timezone: "Europe/Istanbul", league: "203", provider: "highlightly" });
   const b = await h.invoke("fixtures", { date: "2027-01-02", timezone: "Europe/Istanbul", league: "203" });
   assert.equal(a.json.provider, "highlightly");
-  assert.equal(b.json.provider, "highlightly"); // auto route skips AF (outside window) → HL answers
-  // Neither is a cache hit for the other: route suffix keeps the keys apart.
-  assert.equal(a.json.cached, false);
-  assert.equal(b.json.cached, false);
+  assert.equal(b.json.provider, "highlightly"); // auto route skips AF (outside window) → season answers
+  assert.equal(a.json.cached, false); // the first answer spent an HL load
+  assert.equal(b.json.cached, true); // the season entry serves the second route for free
+  assert.equal(h.countHL(), 1);
 });
 
-test("E2E: HL quota guard blocks the fallback attempt", async () => {
+test("E2E: HL quota guard turns an uncached outside date into quota_exhausted", async () => {
   const h = harness({ af: () => afWindowError, hl: () => hlBody([hlFixture(1, "2027-01-02T17:00:00.000Z")]) });
   await h.store.set("highlightly:quota", { remainingDay: 1, limitDay: 100, remainingMinute: null, limitMinute: null, observedAtMs: clock }, 3600);
-  const { res } = await h.invoke("fixtures", { date: "2027-01-02" });
-  assert.equal(res.status, 502); // AF's window error surfaces unchanged
+  const { res, json } = await h.invoke("fixtures", { date: "2027-01-02" });
+  assert.equal(res.status, 503); // never the misleading "try from" window error
+  assert.equal(json.error.code, "quota_exhausted");
+  assert.ok(json.error.retryAfterSeconds > 0);
   assert.equal(h.countHL(), 0);
 });
 
 test("E2E: HL 429 records quota and starts cooldown; follow-up skips HL", async () => {
-  const h = harness({ af: () => afWindowError, hl: () => ({ status: 429, body: { message: "quota exceeded" } }) });
+  const h = harness({ af: () => afWindowError, hl: () => ({ status: 429, body: { message: "rate limited" } }) });
   const first = await h.invoke("fixtures", { date: "2027-01-02", timezone: "Europe/Istanbul" });
-  assert.equal(first.res.status, 502);
-  assert.equal(h.countHL(), 1);
+  assert.equal(first.res.status, 429); // rate_limited with a retry window, not the AF window error
+  assert.equal(first.json.error.code, "rate_limited");
+  assert.equal(h.countHL(), 3); // one page attempt per league, then the shared cooldown
   const quota = await h.store.get("highlightly:quota");
   assert.equal((quota!.value as { remainingDay: number }).remainingDay, 50); // from response headers
   h.advance(30); // still inside the 60s HL cooldown
   const second = await h.invoke("fixtures", { date: "2027-01-02", timezone: "Europe/Istanbul" });
-  assert.equal(second.res.status, 502);
-  assert.equal(h.countHL(), 1); // cooldown honored: no second HL call
+  assert.equal(second.res.status, 429);
+  assert.equal(h.countHL(), 3); // cooldown honored: no second round of HL calls
 });
 
 test("E2E: status operation reports provider windows without upstream calls", async () => {
@@ -417,22 +432,23 @@ test("E2E: disabled HL key keeps legacy AF-only 502 for outside dates", async ()
   assert.equal(h.countHL(), 0);
 });
 
-test("E2E: HL fallback result is cached with its provider tag", async () => {
+test("E2E: outside-window days reuse the season entry instead of the per-day cache", async () => {
   let served = 0;
+  const season = [hlFixture(1318361, "2027-01-02T17:00:00.000Z")];
   const h = harness({
     af: () => afWindowError,
-    hl: () => {
+    hl: (url) => {
       served++;
-      return hlBody([hlFixture(1318361, "2027-01-02T17:00:00.000Z")]);
+      return hlSeasonStub(season)(url);
     },
   });
   const params = { date: "2027-01-02", timezone: "Europe/Istanbul", league: "203" };
   const a = await h.invoke("fixtures", params);
   const b = await h.invoke("fixtures", params);
   assert.equal(a.json.cached, false);
-  assert.equal(b.json.cached, true);
   assert.equal(b.json.provider, "highlightly");
-  assert.equal(served, 2); // one serve = the two UTC dates the Istanbul day spans
+  assert.equal(b.json.data.length, 1);
+  assert.equal(served, 1); // the loaded season answers later days for free
 });
 
 test("HL day query keeps only fixtures inside the requested local day", async () => {

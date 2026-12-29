@@ -28,6 +28,11 @@ final class MatchesViewModel {
         /// The provider plan cannot answer this date (outside its rolling
         /// fixture window). Deterministic — not a network error.
         case dateUnavailable(message: String)
+        /// The proxy's upstream daily data quota is spent and no cached
+        /// answer exists for this day. Transient — resolves when the quota
+        /// resets (00:00 UTC), so the UI invites a retry later, not a
+        /// different date.
+        case dailyLimit
         /// Transient failure: connectivity, quota, provider outage, …
         case failed(message: String)
     }
@@ -45,6 +50,10 @@ final class MatchesViewModel {
     private(set) var matches: [FootballMatch] = []
     private(set) var journalsByFixture: [JournalKey: MatchJournal] = [:]
     private(set) var phase: LoadPhase = .loading
+    /// The last successful load could not refresh every competition (the
+    /// proxy served part of the day from a stale copy) — the list shows a
+    /// small notice instead of implying full coverage.
+    private(set) var isPartialDay = false
 
     /// Client-side filters: they reshape `visibleMatches` without ever
     /// re-querying the provider, so filter taps cannot fan out requests.
@@ -207,6 +216,7 @@ final class MatchesViewModel {
         // off screen.
         matches = []
         journalsByFixture = [:]
+        isPartialDay = false
 
         // Deterministic plan limitation: answer it locally, without burning
         // a request the provider is known to reject. The proxy's live
@@ -220,32 +230,39 @@ final class MatchesViewModel {
 
         // Single-day fetch: the provider is asked for exactly this day.
         do {
-            async let fetchedMatches = provider.matches(
+            async let fetchedMatches = provider.matchesResult(
                 competitionID: nil, on: identity.dayStart)
             async let entries = journalRepository.allEntries()
             let result = try await fetchedMatches
             let journalEntries = try await entries
             try Task.checkCancellation()
             guard myGeneration == generation, queryIdentity == identity else { return }
-            matches = result
+            matches = result.matches
+            isPartialDay = result.partial
             journalsByFixture = Dictionary(
                 uniqueKeysWithValues: journalEntries.map {
                     (JournalKey(provider: $0.matchInfo.provider ?? .apiFootball,
                                 fixtureId: $0.matchInfo.fixtureId), $0.journal)
                 }
             )
-            phase = result.isEmpty ? .empty : .loaded
+            phase = result.matches.isEmpty ? .empty : .loaded
         } catch is CancellationError {
             // Superseded by a newer selection or the view disappeared: the
             // load owning `generation` paints the state, not this one.
         } catch {
             guard myGeneration == generation, queryIdentity == identity else { return }
+            isPartialDay = false
             if case .dateOutsideProviderWindow = error as? MatchProviderError {
                 // The plan refused this date between the window check and the
                 // call (the clock rolled past the window edge) — same explicit
                 // state, computed from the provider's current window.
                 phase = .dateUnavailable(
                     message: Self.dateUnavailableMessage(range: await effectiveDateRange()))
+            } else if case .quotaExhausted = error as? MatchProviderError {
+                // Upstream daily quota spent with nothing cached: its own
+                // state so the screen says "daily data limit", never "the
+                // plan does not supply this date".
+                phase = .dailyLimit
             } else {
                 phase = .failed(message: "Could not load matches. Please try again.")
             }

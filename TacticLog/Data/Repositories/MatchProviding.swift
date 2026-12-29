@@ -22,6 +22,9 @@ protocol MatchProviding: Sendable {
     /// competitions). Providers never fan out into ranges or neighboring
     /// days: one requested day answers one day.
     func matches(competitionID: Int?, on day: Date) async throws -> [FootballMatch]
+    /// Day fetch carrying the response's completeness marker (see
+    /// `MatchDayResult`); `matches` above is this result's fixture list.
+    func matchesResult(competitionID: Int?, on day: Date) async throws -> MatchDayResult
     func match(fixtureID: Int) async throws -> FootballMatch?
     func lineups(fixtureID: Int) async throws -> MatchLineups?
     func events(fixtureID: Int) async throws -> [MatchEvent]
@@ -32,6 +35,9 @@ protocol MatchProviding: Sendable {
     /// and detail/lineup/events lookups for those fixtures must pin the
     /// same provider so the id resolves in the right id space.
     func matches(competitionID: Int?, on day: Date, provider: MatchDataProviderID) async throws -> [FootballMatch]
+    /// Day fetch carrying the response's completeness marker; `matches`
+    /// above is this result's fixture list.
+    func matchesResult(competitionID: Int?, on day: Date, provider: MatchDataProviderID) async throws -> MatchDayResult
     func match(fixtureID: Int, provider: MatchDataProviderID) async throws -> FootballMatch?
     func lineups(fixtureID: Int, provider: MatchDataProviderID) async throws -> MatchLineups?
     func events(fixtureID: Int, provider: MatchDataProviderID) async throws -> [MatchEvent]
@@ -66,6 +72,16 @@ extension MatchProviding {
         try await matches(competitionID: competitionID, on: day)
     }
 
+    /// Providers without a completeness marker answer complete days.
+    func matchesResult(competitionID: Int?, on day: Date, provider: MatchDataProviderID) async throws -> MatchDayResult {
+        MatchDayResult(matches: try await matches(competitionID: competitionID, on: day, provider: provider),
+                       partial: false)
+    }
+
+    func matchesResult(competitionID: Int?, on day: Date) async throws -> MatchDayResult {
+        MatchDayResult(matches: try await matches(competitionID: competitionID, on: day), partial: false)
+    }
+
     func match(fixtureID: Int, provider: MatchDataProviderID) async throws -> FootballMatch? {
         try await match(fixtureID: fixtureID)
     }
@@ -91,4 +107,19 @@ enum MatchProviderError: Error, Equatable {
     /// plan limitation, not a network failure: retrying the same date now
     /// would fail identically.
     case dateOutsideProviderWindow(detail: String?)
+    /// The proxy's upstream data quota for the current day is spent and no
+    /// cached answer exists. Distinct from `dateOutsideProviderWindow` (the
+    /// date IS answerable, just not right now) and from a generic failure:
+    /// the UI shows its own "daily limit" state, retrying later in the day
+    /// rather than immediately.
+    case quotaExhausted
+}
+
+/// One day's fixtures plus the provider's confidence in that answer.
+/// `partial` means at least one competition could not be refreshed and is
+/// shown from a stale copy (or was skipped) — the UI adds a notice instead
+/// of implying full coverage.
+struct MatchDayResult: Sendable {
+    let matches: [FootballMatch]
+    let partial: Bool
 }

@@ -1,0 +1,298 @@
+{
+ "pl_jan01": [
+  {
+   "id": 1325477536,
+   "round": "Regular Season - 19",
+   "date": "2027-01-01T20:00:00.000Z",
+   "state": {
+    "clock": null,
+    "score": {
+     "current": null,
+     "penalties": null
+    },
+    "description": "Not started"
+   },
+   "awayTeam": {
+    "id": 39079,
+    "logo": "https://highlightly.net/soccer/images/teams/39079.png",
+    "name": "Everton"
+   },
+   "homeTeam": {
+    "id": 54397,
+    "logo": "https://highlightly.net/soccer/images/teams/54397.png",
+    "name": "Leeds"
+   },
+   "league": {
+    "id": 33973,
+    "logo": "https://highlightly.net/soccer/images/leagues/33973.png",
+    "name": "Premier League",
+    "season": 2026
+   }
+  }
+ ],
+ "pl_jan02": [
+  {
+   "id": 1325474132,
+   "round": "Regular Season - 19",
+   "date": "2027-01-02T17:30:00.000Z",
+   "state": {
+    "clock": null,
+    "score": {
+     "current": null,
+     "penalties": null
+    },
+    "description": "Not started"
+   },
+   "awayTeam": {
+    "id": 56950,
+    "logo": "https://highlightly.net/soccer/images/teams/56950.png",
+    "name": "Aston Villa"
+   },
+   "homeTeam": {
+    "id": 30569,
+    "logo": "https://highlightly.net/soccer/images/teams/30569.png",
+    "name": "Bournemouth"
+   },
+   "league": {
+    "id": 33973,
+    "logo": "https://highlightly.net/soccer/images/leagues/33973.png",
+    "name": "Premier League",
+    "season": 2026
+   }
+  },
+  {
+   "id": 1325480940,
+   "round": "Regular Season - 19",
+   "date": "2027-01-02T15:00:00.000Z",
+   "state": {
+    "clock": null,
+    "score": {
+     "current": null,
+     "penalties": null
+    },
+    "description": "Not started"
+   },
+   "awayTeam": {
+    "id": 55248,
+    "logo": "https://highlightly.net/soccer/images/teams/55248.png",
+    "name": "Hull City"
+   },
+   "homeTeam": {
+    "id": 635630,
+    "logo": "https://highlightly.net/soccer/images/teams/635630.png",
+    "name": "Sunderland"
+   },
+   "league": {
+    "id": 33973,
+    "logo": "https://highlightly.net/soccer/images/leagues/33973.png",
+    "name": "Premier League",
+    "season": 2026
+   }
+  },
+  {
+   "id": 1325480089,
+   "round": "Regular Season - 19",
+   "date": "2027-01-02T15:00:00.000Z",
+   "state": {
+    "clock": null,
+    "score": {
+     "current": null,
+     "penalties": null
+    },
+    "description": "Not started"
+   },
+   "awayTeam": {
+    "id": 31420,
+    "logo": "https://highlightly.net/soccer/images/teams/31420.png",
+    "name": "Fulham"
+   },
+   "homeTeam": {
+    "id": 56099,
+    "logo": "https://highlightly.net/soccer/images/teams/56099.png",
+    "name": "Nottingham Forest"
+   },
+   "league": {
+    "id": 33973,
+    "logo": "https://highlightly.net/soccer/images/leagues/33973.png",
+    "name": "Premier League",
+    "season": 2026
+   }
+  },
+  {
+   "id": 1325478387,
+   "round": "Regular Season - 19",
+   "date": "2027-01-02T15:00:00.000Z",
+   "state": {
+    "clock": null,
+    "score": {
+     "current": null,
+     "penalties": null
+    },
+    "description": "Not started"
+   },
+   "awayTeam": {
+    "id": 1146230,
+    "logo": "https://highlightly.net/soccer/images/teams/1146230.png",
+    "name": "Coventry"
+   },
+   "homeTeam": {
+    "id": 34824,
+    "logo": "https://highlightly.net/soccer/images/teams/34824.png",
+    "name": "Liverpool"
+   },
+   "league": {
+    "id": 33973,
+    "logo": "https://highlightly.net/soccer/images/leagues/33973.png",
+    "name": "Premier League",
+    "season": 2026
+   }
+  },
+  {
+   "id": 1325474983,
+   "round": "Regular Season - 19",
+   "date": "2027-01-02T15:00:00.000Z",
+   "state": {
+    "clock": null,
+    "score": {
+     "current": null,
+     "penalties": null
+    },
+    "description": "Not started"
+   },
+   "awayTeam": {
+    "id": 45036,
+    "logo": "https://highlightly.net/soccer/images/teams/45036.png",
+    "name": "Crystal Palace"
+   },
+   "homeTeam": {
+    "id": 47589,
+    "logo": "https://highlightly.net/soccer/images/teams/47589.png",
+    "name": "Brentford"
+   },
+   "league": {
+    "id": 33973,
+    "logo": "https://highlightly.net/soccer/images/leagues/33973.png",
+    "name": "Premier League",
+    "season": 2026
+   }
+  },
+  {
+   "id": 1325473281,
+   "round": "Regular Season - 19",
+   "date": "2027-01-02T15:00:00.000Z",
+   "state": {
+    "clock": null,
+    "score": {
+     "current": null,
+     "penalties": null
+    },
+    "description": "Not started"
+   },
+   "awayTeam": {
+    "id": 49291,
+    "logo": "https://highlightly.net/soccer/images/teams/49291.png",
+    "name": "Ipswich"
+   },
+   "homeTeam": {
+    "id": 36526,
+    "logo": "https://highlightly.net/soccer/images/teams/36526.png",
+    "name": "Arsenal"
+   },
+   "league": {
+    "id": 33973,
+    "logo": "https://highlightly.net/soccer/images/leagues/33973.png",
+    "name": "Premier League",
+    "season": 2026
+   }
+  },
+  {
+   "id": 1325475834,
+   "round": "Regular Season - 19",
+   "date": "2027-01-02T12:30:00.000Z",
+   "state": {
+    "clock": null,
+    "score": {
+     "current": null,
+     "penalties": null
+    },
+    "description": "Not started"
+   },
+   "awayTeam": {
+    "id": 28867,
+    "logo": "https://highlightly.net/soccer/images/teams/28867.png",
+    "name": "Manchester United"
+   },
+   "homeTeam": {
+    "id": 44185,
+    "logo": "https://highlightly.net/soccer/images/teams/44185.png",
+    "name": "Brighton"
+   },
+   "league": {
+    "id": 33973,
+    "logo": "https://highlightly.net/soccer/images/leagues/33973.png",
+    "name": "Premier League",
+    "season": 2026
+   }
+  }
+ ],
+ "pl_jan03": [
+  {
+   "id": 1325479238,
+   "round": "Regular Season - 19",
+   "date": "2027-01-03T16:30:00.000Z",
+   "state": {
+    "clock": null,
+    "score": {
+     "current": null,
+     "penalties": null
+    },
+    "description": "Not started"
+   },
+   "awayTeam": {
+    "id": 40781,
+    "logo": "https://highlightly.net/soccer/images/teams/40781.png",
+    "name": "Tottenham"
+   },
+   "homeTeam": {
+    "id": 43334,
+    "logo": "https://highlightly.net/soccer/images/teams/43334.png",
+    "name": "Manchester City"
+   },
+   "league": {
+    "id": 33973,
+    "logo": "https://highlightly.net/soccer/images/leagues/33973.png",
+    "name": "Premier League",
+    "season": 2026
+   }
+  },
+  {
+   "id": 1325476685,
+   "round": "Regular Season - 19",
+   "date": "2027-01-03T14:00:00.000Z",
+   "state": {
+    "clock": null,
+    "score": {
+     "current": null,
+     "penalties": null
+    },
+    "description": "Not started"
+   },
+   "awayTeam": {
+    "id": 29718,
+    "logo": "https://highlightly.net/soccer/images/teams/29718.png",
+    "name": "Newcastle United"
+   },
+   "homeTeam": {
+    "id": 42483,
+    "logo": "https://highlightly.net/soccer/images/teams/42483.png",
+    "name": "Chelsea"
+   },
+   "league": {
+    "id": 33973,
+    "logo": "https://highlightly.net/soccer/images/leagues/33973.png",
+    "name": "Premier League",
+    "season": 2026
+   }
+  }
+ ]
+}

@@ -193,6 +193,15 @@ private struct MatchesContentView: View {
             ) {
                 viewModel.goToToday()
             }
+        case .dailyLimit:
+            TLEmptyState(
+                systemImage: "hourglass",
+                title: "Daily data limit reached",
+                message: "The data source's daily request limit is used up and this day is not cached yet. Try again after the limit resets.",
+                actionTitle: "Retry"
+            ) {
+                Task { await viewModel.load() }
+            }
         case .failed(let message):
             TLEmptyState(
                 systemImage: "wifi.exclamationmark",
@@ -205,11 +214,16 @@ private struct MatchesContentView: View {
                 Task { await viewModel.load() }
             }
         case .empty:
-            TLEmptyState(
-                systemImage: "sportscourt",
-                title: "No matches",
-                message: "No fixtures match the current filters."
-            )
+            VStack(spacing: TLSpacing.sm) {
+                if viewModel.isPartialDay {
+                    partialNotice
+                }
+                TLEmptyState(
+                    systemImage: "sportscourt",
+                    title: "No matches",
+                    message: "No fixtures match the current filters."
+                )
+            }
         case .loaded:
             if viewModel.visibleMatches.isEmpty {
                 // Data exists for the day but the client-side filters hide it.
@@ -220,6 +234,10 @@ private struct MatchesContentView: View {
                 )
             } else {
                 LazyVStack(spacing: TLSpacing.sm) {
+                if viewModel.isPartialDay {
+                    partialNotice
+                        .padding(.bottom, TLSpacing.xxs)
+                }
                 ForEach(viewModel.visibleMatches) { match in
                     NavigationLink(value: match) {
                         MatchCardView(
@@ -234,6 +252,26 @@ private struct MatchesContentView: View {
             }
             }
         }
+    }
+
+    /// Season-cache degradation marker: the proxy could not refresh every
+    /// competition for this day, so the list shows the newest known
+    /// fixtures instead of claiming full coverage.
+    private var partialNotice: some View {
+        HStack(spacing: TLSpacing.xs) {
+            Image(systemName: "exclamationmark.arrow.triangle.2.circlepath")
+                .font(.system(size: 12))
+            Text("Some competitions could not be refreshed — showing the latest known fixtures.")
+                .font(TLFont.caption)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(TLColor.textSecondary)
+        .padding(TLSpacing.sm)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(TLColor.surface)
+        .clipShape(RoundedRectangle(cornerRadius: TLShape.card, style: .continuous))
+        .accessibilityElement(children: .combine)
     }
 
     private func shiftDay(_ days: Int) {
