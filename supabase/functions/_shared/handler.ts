@@ -8,19 +8,36 @@
 // them to memory. All cache/state access is fail-open: a broken store
 // degrades to uncached calls, never to a failed user request.
 
-import type { ApiError, FunctionDeps, ProviderRequest, TacticLogErrorCode } from "./types.ts";
+import type { ApiError, FunctionDeps, ProviderID, ProviderRequest, QuotaSnapshot, TacticLogErrorCode } from "./types.ts";
 import { validateOperation } from "./operations.ts";
 import { verifySessionJwt } from "./jwt.ts";
 import { ttlSecondsFor } from "./ttl.ts";
-import { callProvider, PROVIDER_COOLDOWN_KEY } from "./provider.ts";
+import { callProvider, PROVIDER_COOLDOWN_KEY, type ProviderOutcome } from "./provider.ts";
+import type { HLServeResult } from "./highlightly.ts";
+import {
+  afWindowSkipOutcome,
+  buildStatusPayload,
+  HL_COOLDOWN_KEY,
+  HL_QUOTA_GUARD_REMAINING,
+  HL_QUOTA_KEY,
+  shouldFallbackToHighlightly,
+  shouldSkipAPIFootball,
+} from "./fallback.ts";
+import { hlServeRequest } from "./highlightly.ts";
 
 const CACHE_PREFIX = "football:cache:";
 const QUOTA_KEY = "provider:quota";
 const COOLDOWN_KEY = PROVIDER_COOLDOWN_KEY;
+/** Key for the `status` operation's cached capability payload. */
+const STATUS_CACHE_KEY = CACHE_PREFIX + "status:v1";
+const STATUS_TTL_SECONDS = 3600;
 
 interface CacheEntry {
   response: unknown;
   paging: unknown;
+  /** Upstream that produced this payload. Absent on entries written before
+   *  the Highlightly fallback existed → treated as "api-football". */
+  provider?: ProviderID;
   /** Logical expiry; between expiry and physical removal the entry may
    *  still be served as `stale` when the provider fails. */
   expiresAtMs: number;
@@ -55,6 +72,7 @@ function ok(entry: CacheEntry, freshness: "hit" | "miss" | "stale", request: Pro
       operation: request.operation,
       cached: freshness !== "miss",
       freshness,
+      provider: entry.provider ?? "api-football",
       data: entry.response,
       paging: entry.paging ?? null,
     }),
@@ -122,7 +140,24 @@ async function route(
   }
   const request = validation.request;
 
-  // 3. Shared cache (keyed by normalized provider request).
+  // 2b. `status` answers provider capabilities from configuration alone —
+  // no upstream call, so it never touches quota, cooldown or the provider
+  // guards. Cached briefly; clients gate their date pickers on it.
+  if (request.operation === "status") {
+    const storedStatus = await safeGet<CacheEntry>(STATUS_CACHE_KEY);
+    if (storedStatus !== null && storedStatus.expiresAtMs > now()) {
+      return ok(storedStatus, "hit", request);
+    }
+    const statusEntry: CacheEntry = {
+      response: buildStatusPayload(config, now()),
+      paging: null,
+      expiresAtMs: now() + STATUS_TTL_SECONDS * 1000,
+    };
+    await safeSet(STATUS_CACHE_KEY, statusEntry, STATUS_TTL_SECONDS, statusEntry.expiresAtMs);
+    return ok(statusEntry, "miss", request);
+  }
+
+  // 3. Shared cache (keyed by normalized provider request + route).
   const cacheKey = CACHE_PREFIX + request.cacheKey;
   const stored = await cache.get(cacheKey).catch((err) => {
     log(`cache get failed: ${String(err)}`);
@@ -134,38 +169,101 @@ async function route(
     return ok(stale, "hit", request);
   }
 
-  // 4. Fail-closed guards so one busy device cannot burn the shared quota.
-  const cooldownUntil = await safeGet<number>(COOLDOWN_KEY);
-  if (cooldownUntil !== null && cooldownUntil > now()) {
-    if (stale !== null) return ok(stale, "stale", request);
-    return errorResponse(
-      "rate_limited",
-      "provider rate limit cooldown active",
-      ERROR_STATUS.rate_limited,
-      true,
-      Math.ceil((cooldownUntil - now()) / 1000),
-    );
+  // Shared helpers for both provider paths. Store failures stay fail-open.
+  const consumeUserBudget = async (): Promise<{ allowed: boolean; remaining: number; retryAfterSeconds: number }> =>
+    deps.rateLimiter
+      .consume(`user:${claims.uid}`, config.userRateLimit.calls, config.userRateLimit.windowSeconds)
+      .catch((err) => {
+        log(`rate limiter failed: ${String(err)}`);
+        return { allowed: true, remaining: -1, retryAfterSeconds: 0 };
+      });
+
+  const serveHighlightly = async (): Promise<HLServeResult | null> => {
+    // HL gets the same fail-closed treatment as AF: cooldown after a 429,
+    // quota guard before the last requests are spent on doomed queries.
+    const hlCooldown = await safeGet<number>(HL_COOLDOWN_KEY);
+    if (hlCooldown !== null && hlCooldown > now()) return null;
+    const hlQuota = await safeGet<{ remainingDay: number | null }>(HL_QUOTA_KEY);
+    if (hlQuota !== null && hlQuota.remainingDay !== null && hlQuota.remainingDay <= HL_QUOTA_GUARD_REMAINING) {
+      log("highlightly quota guard active; fallback skipped");
+      return null;
+    }
+    return await hlServeRequest(deps, request);
+  };
+  const rememberHLState = async (quota: QuotaSnapshot | null, kind?: string): Promise<void> => {
+    if (quota !== null) await safeSet(HL_QUOTA_KEY, quota, 3600, now() + 3600_000);
+    if (kind === "rate_limited") {
+      await safeSet(HL_COOLDOWN_KEY, now() + config.providerCooldownSeconds * 1000,
+        config.providerCooldownSeconds, now() + config.providerCooldownSeconds * 1000);
+    }
+  };
+
+  // 3b. Pinned Highlightly route (`provider: "highlightly"`): the client
+  // already knows this fixture came from HL — no AF attempt at all.
+  if (request.providerRoute === "highlightly") {
+    if (config.highlightlyApiKey.length === 0) {
+      return errorResponse("provider_error", "highlightly provider is not configured", ERROR_STATUS.provider_error, false);
+    }
+    const served = await serveHighlightly();
+    if (served === null) {
+      if (stale !== null) return ok(stale, "stale", request);
+      return errorResponse("rate_limited", "highlightly provider cooling down", ERROR_STATUS.rate_limited, true,
+        secondsUntilUtcMidnight(now()));
+    }
+    if (!served.ok) {
+      await rememberHLState(served.outcome.quota, served.outcome.kind);
+      if (stale !== null) return ok(stale, "stale", request);
+      if (served.outcome.kind === "rate_limited") {
+        return errorResponse("rate_limited", served.outcome.message, ERROR_STATUS.rate_limited, true, served.outcome.retryAfterSeconds);
+      }
+      if (served.outcome.kind === "timeout") {
+        return errorResponse("provider_timeout", served.outcome.message, ERROR_STATUS.provider_timeout, true);
+      }
+      return errorResponse("provider_error", served.outcome.message, ERROR_STATUS.provider_error, true);
+    }
+    await rememberHLState(served.quota);
+    const limit = await consumeUserBudget();
+    const ttl = ttlSecondsFor(request.operation, served.response, request.matchStatusHint, config.ttlOverrides);
+    const entry: CacheEntry = {
+      response: served.response, paging: null, provider: "highlightly", expiresAtMs: now() + ttl * 1000,
+    };
+    await safeSet(cacheKey, entry, ttl + config.staleGraceSeconds, entry.expiresAtMs);
+    if (limit.remaining >= 0) log(`${request.operation}: user budget remaining ${limit.remaining}`);
+    return ok(entry, "miss", request);
   }
 
-  const quota = await safeGet<{ remainingDay: number | null }>(QUOTA_KEY);
-  if (quota !== null && quota.remainingDay !== null && quota.remainingDay <= config.quotaGuardRemaining) {
-    if (stale !== null) return ok(stale, "stale", request);
-    return errorResponse(
-      "quota_exhausted",
-      "provider daily quota exhausted; try again later",
-      ERROR_STATUS.quota_exhausted,
-      true,
-      secondsUntilUtcMidnight(now()),
-    );
+  // 4. Fail-closed AF guards so one busy device cannot burn the shared
+  // quota. Skipped when the date is deterministically outside the AF plan
+  // window and Highlightly is configured to answer instead.
+  const skipAF = shouldSkipAPIFootball(request, config, now());
+  if (!skipAF) {
+    const cooldownUntil = await safeGet<number>(COOLDOWN_KEY);
+    if (cooldownUntil !== null && cooldownUntil > now()) {
+      if (stale !== null) return ok(stale, "stale", request);
+      return errorResponse(
+        "rate_limited",
+        "provider rate limit cooldown active",
+        ERROR_STATUS.rate_limited,
+        true,
+        Math.ceil((cooldownUntil - now()) / 1000),
+      );
+    }
+
+    const quota = await safeGet<{ remainingDay: number | null }>(QUOTA_KEY);
+    if (quota !== null && quota.remainingDay !== null && quota.remainingDay <= config.quotaGuardRemaining) {
+      if (stale !== null) return ok(stale, "stale", request);
+      return errorResponse(
+        "quota_exhausted",
+        "provider daily quota exhausted; try again later",
+        ERROR_STATUS.quota_exhausted,
+        true,
+        secondsUntilUtcMidnight(now()),
+      );
+    }
   }
 
   // 5. Per-user budget (cross-instance counter, not just in-memory).
-  const limit = await deps.rateLimiter
-    .consume(`user:${claims.uid}`, config.userRateLimit.calls, config.userRateLimit.windowSeconds)
-    .catch((err) => {
-      log(`rate limiter failed: ${String(err)}`);
-      return { allowed: true, remaining: -1, retryAfterSeconds: 0 };
-    });
+  const limit = await consumeUserBudget();
   if (!limit.allowed) {
     return errorResponse(
       "rate_limited",
@@ -176,16 +274,43 @@ async function route(
     );
   }
 
-  // 6. Provider call.
-  const outcome = await callProvider(deps, request);
-  if (!outcome.ok) {
-    if (outcome.quota !== null) {
-      await safeSet(QUOTA_KEY, outcome.quota, 3600, now() + 3600_000);
+  // 6. Provider call — API-Football first, unless skipped above.
+  let outcome: ProviderOutcome = skipAF ? afWindowSkipOutcome(now()) : await (async () => {
+    const afOutcome = await callProvider(deps, request);
+    if (!afOutcome.ok && afOutcome.quota !== null) {
+      await safeSet(QUOTA_KEY, afOutcome.quota, 3600, now() + 3600_000);
     }
-    if (outcome.kind === "rate_limited") {
+    if (!afOutcome.ok && afOutcome.kind === "rate_limited") {
       await safeSet(COOLDOWN_KEY, now() + config.providerCooldownSeconds * 1000,
         config.providerCooldownSeconds, now() + config.providerCooldownSeconds * 1000);
     }
+    return afOutcome;
+  })();
+
+  // 6b. Highlightly fallback (policy in fallback.ts): plan-window rejections,
+  // quota, 429/5xx, timeouts and successful-but-empty lists may still be
+  // answered by HL; 400/401/403 never are. A HL success is cached under the
+  // same request key (provider-tagged) so later requests don't re-spend HL.
+  if (shouldFallbackToHighlightly(request, config, outcome)) {
+    const served = await serveHighlightly();
+    if (served !== null) {
+      if (served.ok) {
+        await rememberHLState(served.quota);
+        const ttl = ttlSecondsFor(request.operation, served.response, request.matchStatusHint, config.ttlOverrides);
+        const hlEntry: CacheEntry = {
+          response: served.response, paging: null, provider: "highlightly", expiresAtMs: now() + ttl * 1000,
+        };
+        await safeSet(cacheKey, hlEntry, ttl + config.staleGraceSeconds, hlEntry.expiresAtMs);
+        if (limit.remaining >= 0) log(`${request.operation}: user budget remaining ${limit.remaining}`);
+        return ok(hlEntry, "miss", request);
+      }
+      await rememberHLState(served.outcome.quota, served.outcome.kind);
+      log(`highlightly fallback failed (${served.outcome.kind}): ${served.outcome.message}`);
+    }
+  }
+
+  // 7. Serve the API-Football outcome (success cached; errors pass through).
+  if (!outcome.ok) {
     if (stale !== null) return ok(stale, "stale", request);
     if (outcome.kind === "rate_limited") {
       return errorResponse("rate_limited", outcome.message, ERROR_STATUS.rate_limited, true, outcome.retryAfterSeconds);
@@ -201,12 +326,13 @@ async function route(
     return errorResponse("provider_error", outcome.message, ERROR_STATUS.provider_error, true);
   }
 
-  // 7. Cache success and quota snapshot; both fail-open.
   if (outcome.quota !== null) {
     await safeSet(QUOTA_KEY, outcome.quota, 3600, now() + 3600_000);
   }
   const ttl = ttlSecondsFor(request.operation, outcome.response, request.matchStatusHint, config.ttlOverrides);
-  const entry: CacheEntry = { response: outcome.response, paging: outcome.paging, expiresAtMs: now() + ttl * 1000 };
+  const entry: CacheEntry = {
+    response: outcome.response, paging: outcome.paging, provider: "api-football", expiresAtMs: now() + ttl * 1000,
+  };
   await safeSet(cacheKey, entry, ttl + config.staleGraceSeconds, entry.expiresAtMs);
 
   if (limit.remaining >= 0) {

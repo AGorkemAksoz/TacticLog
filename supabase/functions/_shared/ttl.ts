@@ -9,6 +9,8 @@ import type { OperationName } from "./types.ts";
 import { FINISHED_STATUSES, LIVE_STATUSES } from "./operations.ts";
 
 export const DEFAULT_TTL_SECONDS: Record<OperationName, number> = {
+  // Provider capability payload; recomputed hourly so window dates stay fresh.
+  status: 3600,
   leagues: 24 * 3600, // relatively static competition information
   fixtures: 600, // fixture lists
   fixtureDetail: 300, // base value; refined by match status below

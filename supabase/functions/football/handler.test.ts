@@ -147,6 +147,8 @@ async function harness(
   const limiter = new MemoryRateLimiter(() => clock);
   const config: FunctionConfig = {
     providerApiKey: "SECRET-KEY-123",
+    // Empty fallback key: legacy tests stay AF-only unless they opt in.
+    highlightlyApiKey: "",
     jwtKeys: { jwks: [], legacySecret: JWT_SECRET },
     userRateLimit: { calls: 30, windowSeconds: 60 },
     quotaGuardRemaining: 3,
@@ -748,7 +750,8 @@ test("success payload shape is stable for clients", async () => {
   assert.equal(res.headers.get("content-type"), "application/json");
   assert.equal(res.headers.get("x-tacticlog-cache"), "miss");
   const payload = await json(res);
-  assert.deepEqual(Object.keys(payload).sort(), ["cached", "data", "freshness", "operation", "paging"]);
+  assert.deepEqual(Object.keys(payload).sort(), ["cached", "data", "freshness", "operation", "paging", "provider"]);
+  assert.equal(payload.provider, "api-football"); // clients tag journals with this
   assert.equal(payload.operation, "fixtureDetail");
   assert.equal(payload.data[0].fixture.id, 123456);
 });

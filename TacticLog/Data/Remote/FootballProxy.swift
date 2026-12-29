@@ -1,6 +1,14 @@
 import Foundation
 import Supabase
 
+/// One Edge-Function answer: the provider `response` payload plus the
+/// upstream that produced it, so callers can tag derived data (journals,
+/// follow-up lookups) with the correct provider-id space.
+struct ProxyResponse {
+    let data: Data
+    let provider: MatchDataProviderID
+}
+
 /// Football proxy transport boundary.
 ///
 /// `fetch` performs one Edge-Function round trip for a validated operation
@@ -8,7 +16,7 @@ import Supabase
 /// decode into DTOs. All provider/user errors surface as `MatchProviderError`
 /// so callers (and previews/tests) never parse wire formats themselves.
 protocol FootballProxyTransport: Sendable {
-    func fetch(operation: String, params: [String: String]) async throws -> Data
+    func fetch(operation: String, params: [String: String]) async throws -> ProxyResponse
 }
 
 /// Success envelope produced by the `football` Edge Function.
@@ -18,6 +26,8 @@ struct ProxyEnvelope: Decodable {
     let freshness: String
     let data: JSONValue
     let paging: JSONValue?
+    /// Absent on envelopes written before the Highlightly fallback existed.
+    let provider: String?
 }
 
 /// Normalized error envelope: `{ "error": { "code": … } }`.
@@ -67,7 +77,7 @@ struct SupabaseFootballProxyTransport: FootballProxyTransport {
         let params: [String: String]
     }
 
-    func fetch(operation: String, params: [String: String]) async throws -> Data {
+    func fetch(operation: String, params: [String: String]) async throws -> ProxyResponse {
         do {
             let envelope: ProxyEnvelope = try await client.functions.invoke(
                 functionName,
@@ -76,7 +86,10 @@ struct SupabaseFootballProxyTransport: FootballProxyTransport {
                     body: RequestBody(operation: operation, params: params)
                 )
             )
-            return try envelope.data.encodedData()
+            return ProxyResponse(
+                data: try envelope.data.encodedData(),
+                provider: MatchDataProviderID(rawValue: envelope.provider ?? "") ?? .apiFootball
+            )
         } catch {
             throw Self.classify(error)
         }

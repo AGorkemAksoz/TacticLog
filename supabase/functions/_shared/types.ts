@@ -53,6 +53,9 @@ export interface RateLimiter {
 export interface FunctionConfig {
   /** API-FOOTBALL key. Never leaves the function boundary. */
   providerApiKey: string;
+  /** Highlightly key for the fallback provider. Empty string disables the
+   *  fallback entirely (the proxy then behaves exactly like AF-only). */
+  highlightlyApiKey: string;
   /** Session-JWT key material: platform JWKS (asymmetric ES256, the current
    *  default) and/or the optional legacy HS256 project secret. */
   jwtKeys: JwtKeySource;
@@ -71,21 +74,34 @@ export interface FunctionConfig {
 }
 
 export type OperationName =
+  | "status"
   | "leagues"
   | "fixtures"
   | "fixtureDetail"
   | "lineups"
   | "events";
 
+/** Which upstream serves an "auto" (default) request. */
+export type ProviderRoute = "auto" | "highlightly";
+
+/** Identifier of an upstream data provider, echoed on every success
+ *  envelope so clients can tag derived data (journals) with its source. */
+export type ProviderID = "api-football" | "highlightly";
+
 /** Normalized, validated upstream request. */
 export interface ProviderRequest {
   operation: OperationName;
-  /** Fixed allow-listed path, e.g. "/fixtures". */
+  /** Fixed allow-listed path, e.g. "/fixtures". Empty for provider-less
+   *  operations like "status". */
   path: string;
   /** Validated query parameters only. */
   params: Record<string, string>;
-  /** Stable shared cache key derived from operation + params. */
+  /** Stable shared cache key derived from operation + params (+ route). */
   cacheKey: string;
+  /** Client hint from the `provider` parameter. "auto" runs the default
+   *  API-Football pipeline (with Highlightly fallback where eligible);
+   *  "highlightly" pins the request to Highlightly without an AF attempt. */
+  providerRoute: ProviderRoute;
   /** Optional client hint so TTLs can match match status. */
   matchStatusHint?: string;
 }

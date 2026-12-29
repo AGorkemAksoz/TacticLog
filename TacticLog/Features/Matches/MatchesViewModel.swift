@@ -34,8 +34,16 @@ final class MatchesViewModel {
 
     static let selectedDayDefaultsKey = "Matches.selectedDayStart"
 
+    /// Journal dictionary key: fixture ids only identify a match within one
+    /// provider's id space, so HL-sourced fixtures must not collide with
+    /// API-Football ones.
+    struct JournalKey: Hashable {
+        let provider: MatchDataProviderID
+        let fixtureId: Int
+    }
+
     private(set) var matches: [FootballMatch] = []
-    private(set) var journalsByFixture: [Int: MatchJournal] = [:]
+    private(set) var journalsByFixture: [JournalKey: MatchJournal] = [:]
     private(set) var phase: LoadPhase = .loading
 
     /// Client-side filters: they reshape `visibleMatches` without ever
@@ -67,6 +75,7 @@ final class MatchesViewModel {
     @ObservationIgnored private var inFlightQuery: QueryIdentity?
     @ObservationIgnored private var inFlightTask: Task<Void, Never>?
     @ObservationIgnored private var generation: Int = 0
+    @ObservationIgnored private var capabilities: ProviderCapabilities?
 
     /// What one provider request answers: the selected local calendar day.
     struct QueryIdentity: Hashable {
@@ -131,7 +140,7 @@ final class MatchesViewModel {
     }
 
     func journal(for match: FootballMatch) -> MatchJournal? {
-        journalsByFixture[match.providerFixtureId]
+        journalsByFixture[JournalKey(provider: match.provider, fixtureId: match.providerFixtureId)]
     }
 
     func analysisState(for match: FootballMatch) -> TLAnalysisBadge.State {
@@ -200,8 +209,11 @@ final class MatchesViewModel {
         journalsByFixture = [:]
 
         // Deterministic plan limitation: answer it locally, without burning
-        // a request the provider is known to reject.
-        if let range = provider.supportedDateRange, !range.contains(identity.dayStart) {
+        // a request the provider is known to reject. The proxy's live
+        // capability report wins when present: with the Highlightly
+        // fallback configured it answers a far wider window than the bare
+        // AF free plan.
+        if let range = await effectiveDateRange(), !range.contains(identity.dayStart) {
             phase = .dateUnavailable(message: Self.dateUnavailableMessage(range: range))
             return
         }
@@ -217,7 +229,10 @@ final class MatchesViewModel {
             guard myGeneration == generation, queryIdentity == identity else { return }
             matches = result
             journalsByFixture = Dictionary(
-                uniqueKeysWithValues: journalEntries.map { ($0.matchInfo.fixtureId, $0.journal) }
+                uniqueKeysWithValues: journalEntries.map {
+                    (JournalKey(provider: $0.matchInfo.provider ?? .apiFootball,
+                                fixtureId: $0.matchInfo.fixtureId), $0.journal)
+                }
             )
             phase = result.isEmpty ? .empty : .loaded
         } catch is CancellationError {
@@ -230,11 +245,22 @@ final class MatchesViewModel {
                 // call (the clock rolled past the window edge) — same explicit
                 // state, computed from the provider's current window.
                 phase = .dateUnavailable(
-                    message: Self.dateUnavailableMessage(range: provider.supportedDateRange))
+                    message: Self.dateUnavailableMessage(range: await effectiveDateRange()))
             } else {
                 phase = .failed(message: "Could not load matches. Please try again.")
             }
         }
+    }
+
+    /// The date interval the screen may actually load: the proxy's live
+    /// capability report (cached for the view model's lifetime; the Edge
+    /// Function answers `status` from configuration, cached server-side)
+    /// when available, otherwise the provider's static window.
+    private func effectiveDateRange() async -> DateInterval? {
+        if capabilities == nil {
+            capabilities = await provider.capabilities()
+        }
+        return capabilities?.supportedDateRange ?? provider.supportedDateRange
     }
 
     private static func dateUnavailableMessage(range: DateInterval?) -> String {

@@ -12,7 +12,9 @@ enum APIFootballMapper {
 
     /// Maps one `/fixtures` entry. Returns nil only when the fixture is
     /// unusable (no id, no teams or no parseable kickoff date).
-    static func mapFixture(_ dto: APIFootballFixtureDTO) -> FootballMatch? {
+    /// `provider` tags the fixture with the upstream that produced the
+    /// payload; ids are only unique within that provider's id space.
+    static func mapFixture(_ dto: APIFootballFixtureDTO, provider: MatchDataProviderID = .apiFootball) -> FootballMatch? {
         guard let id = dto.fixture?.id,
               let homeRef = dto.teams?.home, let homeName = homeRef.name,
               let awayRef = dto.teams?.away, let awayName = awayRef.name,
@@ -34,6 +36,7 @@ enum APIFootballMapper {
 
         return FootballMatch(
             providerFixtureId: id,
+            provider: provider,
             homeTeam: mapTeam(ref: homeRef, fallbackName: homeName),
             awayTeam: mapTeam(ref: awayRef, fallbackName: awayName),
             competition: competition,
@@ -44,9 +47,9 @@ enum APIFootballMapper {
         )
     }
 
-    static func mapFixtures(_ data: Data) -> [FootballMatch] {
+    static func mapFixtures(_ data: Data, provider: MatchDataProviderID = .apiFootball) -> [FootballMatch] {
         (try? JSONDecoder().decode([APIFootballFixtureDTO].self, from: data))?
-            .compactMap { mapFixture($0) } ?? []
+            .compactMap { mapFixture($0, provider: provider) } ?? []
     }
 
     // MARK: Status

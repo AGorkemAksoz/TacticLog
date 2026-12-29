@@ -51,8 +51,10 @@ final class MatchPreviewViewModel {
     func load() async {
         isLoading = true
         defer { isLoading = false }
-        async let lineupsTask = try? provider.lineups(fixtureID: match.providerFixtureId)
-        async let journalTask = try? journalRepository.journal(forFixtureId: match.providerFixtureId)
+        async let lineupsTask = try? provider.lineups(fixtureID: match.providerFixtureId, provider: match.provider)
+        async let journalTask = try? journalRepository.journal(
+            forFixtureId: match.providerFixtureId, provider: match.provider
+        )
         let loadedLineups = await lineupsTask
         let loadedJournal = await journalTask
         self.lineups = loadedLineups

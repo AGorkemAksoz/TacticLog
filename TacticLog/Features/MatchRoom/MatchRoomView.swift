@@ -104,7 +104,9 @@ struct MatchRoomOverviewView: View {
             .padding(.bottom, TLSpacing.lg)
         }
         .task {
-            journal = try? await environment.journalRepository.journal(forFixtureId: match.providerFixtureId)
+            journal = try? await environment.journalRepository.journal(
+                forFixtureId: match.providerFixtureId, provider: match.provider
+            )
             notes = (try? await environment.journalRepository.notes(journalId: journalID)) ?? []
         }
     }

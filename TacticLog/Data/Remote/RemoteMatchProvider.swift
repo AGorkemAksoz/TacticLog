@@ -64,6 +64,10 @@ struct RemoteMatchProvider: MatchProviding {
 
     // MARK: - MatchProviding
 
+    func matches(competitionID: Int?, on day: Date) async throws -> [FootballMatch] {
+        try await matches(competitionID: competitionID, on: day, provider: .apiFootball)
+    }
+
     /// Fixture discovery is exactly one `fixtures?date=` request for the
     /// selected local calendar day — never a range, never neighboring days.
     ///
@@ -75,6 +79,13 @@ struct RemoteMatchProvider: MatchProviding {
     /// keep only the app's enabled competitions (203, 39, 2) client-side,
     /// which works wherever the provider allows the date at all.
     ///
+    /// Provider routing: the default (`.apiFootball`) request lets the proxy
+    /// run its API-Football-first pipeline, including the Highlightly
+    /// fallback for days the AF plan cannot answer; the response envelope
+    /// reports which upstream answered and the mapped fixtures carry that
+    /// tag. `.highlightly` pins the proxy to the fallback provider directly
+    /// (used for detail lookups of fixtures that came back tagged HL).
+    ///
     /// Timezone strategy: the day string is produced in `timeZone` and the
     /// same identifier is sent as `timezone`, so the provider answers the
     /// query with that calendar's day boundaries (live-verified). Results
@@ -82,12 +93,12 @@ struct RemoteMatchProvider: MatchProviding {
     /// so a provider that answered in another calendar — or a stale cache
     /// entry — can never show Wednesday's fixtures under Tuesday. Each
     /// request carries only `{date, timezone}`, keeping the server cache
-    /// key independent per (day, timezone) pair.
+    /// key independent per (date, timezone) pair.
     ///
     /// Errors (including the free plan's out-of-window rejection, mapped to
     /// `.dateOutsideProviderWindow`) propagate untouched: one day, one
     /// answer, no silent day-substitution.
-    func matches(competitionID: Int?, on day: Date) async throws -> [FootballMatch] {
+    func matches(competitionID: Int?, on day: Date, provider: MatchDataProviderID) async throws -> [FootballMatch] {
         await ensureSession()
 
         var calendar = Calendar(identifier: .gregorian)
@@ -95,17 +106,17 @@ struct RemoteMatchProvider: MatchProviding {
         let dayStart = calendar.startOfDay(for: day)
         let windowEnd = calendar.date(byAdding: .day, value: 1, to: dayStart) ?? dayStart
 
-        let data = try await transport.fetch(
-            operation: "fixtures",
-            params: [
-                "date": dayFormatter.string(from: dayStart),
-                "timezone": Self.providerTimezoneIdentifier(timeZone),
-            ]
-        )
+        var params: [String: String] = [
+            "date": dayFormatter.string(from: dayStart),
+            "timezone": Self.providerTimezoneIdentifier(timeZone),
+        ]
+        if provider == .highlightly { params["provider"] = provider.rawValue }
+
+        let response = try await transport.fetch(operation: "fixtures", params: params)
 
         let allowedLeagues: Set<Int> =
             competitionID.map { [$0] } ?? Set(CompetitionConfig.enabled.map(\.providerLeagueID))
-        return APIFootballMapper.mapFixtures(data)
+        return APIFootballMapper.mapFixtures(response.data, provider: response.provider)
             .filter { fixture in
                 allowedLeagues.contains(fixture.competition.id)
                     && fixture.kickoffDate >= dayStart && fixture.kickoffDate < windowEnd
@@ -114,14 +125,22 @@ struct RemoteMatchProvider: MatchProviding {
     }
 
     func match(fixtureID: Int) async throws -> FootballMatch? {
+        try await match(fixtureID: fixtureID, provider: .apiFootball)
+    }
+
+    func match(fixtureID: Int, provider: MatchDataProviderID) async throws -> FootballMatch? {
         await ensureSession()
-        let data = try await fetchDetail(fixtureID: fixtureID)
-        return APIFootballMapper.mapFixtures(data).first
+        let response = try await fetchDetail(fixtureID: fixtureID, provider: provider)
+        return APIFootballMapper.mapFixtures(response.data, provider: response.provider).first
     }
 
     func lineups(fixtureID: Int) async throws -> MatchLineups? {
+        try await lineups(fixtureID: fixtureID, provider: .apiFootball)
+    }
+
+    func lineups(fixtureID: Int, provider: MatchDataProviderID) async throws -> MatchLineups? {
         await ensureSession()
-        let detail = try await detailDTO(fixtureID: fixtureID)
+        let detail = try await detailDTO(fixtureID: fixtureID, provider: provider)
         guard let homeID = detail?.teams?.home?.id, let awayID = detail?.teams?.away?.id,
               let lineups = detail?.lineups
         else { return nil }
@@ -129,23 +148,70 @@ struct RemoteMatchProvider: MatchProviding {
     }
 
     func events(fixtureID: Int) async throws -> [MatchEvent] {
+        try await events(fixtureID: fixtureID, provider: .apiFootball)
+    }
+
+    func events(fixtureID: Int, provider: MatchDataProviderID) async throws -> [MatchEvent] {
         await ensureSession()
-        let detail = try await detailDTO(fixtureID: fixtureID)
+        let detail = try await detailDTO(fixtureID: fixtureID, provider: provider)
         guard let homeID = detail?.teams?.home?.id, let awayID = detail?.teams?.away?.id,
               let events = detail?.events
         else { return [] }
         return APIFootballMapper.mapEvents(events, homeTeamID: homeID, awayTeamID: awayID)
     }
 
-    // MARK: - Private
+    // MARK: - Capabilities
 
-    private func fetchDetail(fixtureID: Int) async throws -> Data {
-        try await transport.fetch(operation: "fixtureDetail", params: ["id": String(fixtureID)])
+    /// Reads the proxy's cached `status` payload: with the Highlightly
+    /// fallback configured the proxy answers a much wider date interval
+    /// than the bare AF free-plan window.
+    func capabilities() async -> ProviderCapabilities? {
+        await ensureSession()
+        guard let response = try? await transport.fetch(operation: "status", params: [:]),
+              let status = try? JSONDecoder.tacticLog.decode(ProxyStatusPayload.self, from: response.data)
+        else { return nil }
+        var range: DateInterval?
+        if let window = status.supportedDateRange {
+            range = Self.dateWindow(from: window.from, to: window.to, timeZone: timeZone)
+        }
+        return ProviderCapabilities(highlightlyConfigured: status.providers.highlightly.configured, supportedDateRange: range)
     }
 
-    private func detailDTO(fixtureID: Int) async throws -> APIFootballFixtureDTO? {
-        let data = try await fetchDetail(fixtureID: fixtureID)
-        return (try? JSONDecoder().decode([APIFootballFixtureDTO].self, from: data))?
+    /// Decoded `status` operation payload (subset the client consumes).
+    private struct ProxyStatusPayload: Decodable {
+        struct Providers: Decodable {
+            struct Highlightly: Decodable { let configured: Bool }
+            let highlightly: Highlightly
+        }
+        struct Window: Decodable { let from: String; let to: String }
+        let providers: Providers
+        let supportedDateRange: Window?
+    }
+
+    /// "yyyy-MM-dd" pair → [startOfDay(from), startOfDay(to)+1) in `timeZone`.
+    static func dateWindow(from: String, to: String, timeZone: TimeZone) -> DateInterval? {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "yyyy-MM-dd"
+        guard let fromDay = formatter.date(from: from), let toDay = formatter.date(from: to) else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let end = calendar.date(byAdding: .day, value: 1, to: toDay) ?? toDay
+        return DateInterval(start: fromDay, end: end)
+    }
+
+    // MARK: - Private
+
+    private func fetchDetail(fixtureID: Int, provider: MatchDataProviderID) async throws -> ProxyResponse {
+        var params = ["id": String(fixtureID)]
+        if provider == .highlightly { params["provider"] = provider.rawValue }
+        return try await transport.fetch(operation: "fixtureDetail", params: params)
+    }
+
+    private func detailDTO(fixtureID: Int, provider: MatchDataProviderID) async throws -> APIFootballFixtureDTO? {
+        let response = try await fetchDetail(fixtureID: fixtureID, provider: provider)
+        return (try? JSONDecoder().decode([APIFootballFixtureDTO].self, from: response.data))?
             .filter { $0.fixture?.id != nil }
             .first
     }

@@ -34,15 +34,23 @@ final class LocalJournalRepository: JournalRepository {
     // MARK: - Journal lifecycle
 
     func journal(forFixtureId fixtureId: Int) async throws -> MatchJournal? {
+        try await journal(forFixtureId: fixtureId, provider: .apiFootball)
+    }
+
+    func journal(forFixtureId fixtureId: Int, provider: MatchDataProviderID) async throws -> MatchJournal? {
         let records = try fetchJournalRecords()
-        guard let record = records.first(where: { $0.fixtureId == fixtureId }) else { return nil }
+        guard let record = records.first(where: {
+            $0.fixtureId == fixtureId && $0.providerRaw == provider.rawValue
+        }) else { return nil }
         return try Self.domainJournal(from: record)
     }
 
     @discardableResult
     func startAnalysis(for match: FootballMatch) async throws -> MatchJournal {
         let context = container.mainContext
-        let existing = try fetchJournalRecords().first { $0.fixtureId == match.providerFixtureId }
+        let existing = try fetchJournalRecords().first {
+            $0.fixtureId == match.providerFixtureId && $0.providerRaw == match.provider.rawValue
+        }
         if let existing {
             return try Self.domainJournal(from: existing)
         }
@@ -56,7 +64,8 @@ final class LocalJournalRepository: JournalRepository {
             awayTeamName: match.awayTeam.name,
             awayTeamCode: match.awayTeam.code,
             competitionName: match.competition.name,
-            kickoffDate: match.kickoffDate
+            kickoffDate: match.kickoffDate,
+            provider: match.provider
         )
         let data: Data
         do {
@@ -69,6 +78,7 @@ final class LocalJournalRepository: JournalRepository {
             id: journalID,
             userId: activeUserId,
             fixtureId: match.providerFixtureId,
+            providerRaw: match.provider.rawValue,
             analysisStatusRaw: AnalysisStatus.inProgress.rawValue,
             currentPhaseRaw: AnalysisPhase.preMatch.rawValue,
             createdAt: now,
@@ -81,6 +91,7 @@ final class LocalJournalRepository: JournalRepository {
             id: journalID,
             userId: activeUserId,
             fixtureId: match.providerFixtureId,
+            provider: match.provider,
             createdAt: now,
             updatedAt: now
         )
@@ -305,6 +316,7 @@ final class LocalJournalRepository: JournalRepository {
             id: record.id,
             userId: record.userId,
             fixtureId: record.fixtureId,
+            provider: MatchDataProviderID(rawValue: record.providerRaw) ?? .apiFootball,
             analysisStatus: status,
             currentPhase: phase,
             createdAt: record.createdAt,

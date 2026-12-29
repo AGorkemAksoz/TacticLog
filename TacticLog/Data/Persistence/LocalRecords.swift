@@ -14,6 +14,11 @@ final class JournalRecord {
     @Attribute(.unique) var id: UUID
     var userId: UUID
     var fixtureId: Int
+    /// Provider whose fixture-id space `fixtureId` belongs to. Fixture ids
+    /// are only unique per provider, so uniqueness — locally and in
+    /// `match_journals` — is (user, provider, fixture). Default-valued for
+    /// lightweight migration of pre-fallback stores.
+    var providerRaw: String = MatchDataProviderID.apiFootball.rawValue
     var analysisStatusRaw: String
     var currentPhaseRaw: String
     var createdAt: Date
@@ -54,6 +59,7 @@ final class JournalRecord {
         id: UUID,
         userId: UUID,
         fixtureId: Int,
+        providerRaw: String = MatchDataProviderID.apiFootball.rawValue,
         analysisStatusRaw: String,
         currentPhaseRaw: String,
         createdAt: Date,
@@ -63,6 +69,7 @@ final class JournalRecord {
         self.id = id
         self.userId = userId
         self.fixtureId = fixtureId
+        self.providerRaw = providerRaw
         self.analysisStatusRaw = analysisStatusRaw
         self.currentPhaseRaw = currentPhaseRaw
         self.createdAt = createdAt
@@ -193,6 +200,9 @@ struct MatchSnapshotInfo: Codable, Hashable {
     let awayTeamCode: String
     let competitionName: String
     let kickoffDate: Date
+    /// Provider that served the snapshot; nil on entries written before
+    /// the Highlightly fallback existed (they are all API-Football).
+    var provider: MatchDataProviderID?
 }
 
 // MARK: - Reviews

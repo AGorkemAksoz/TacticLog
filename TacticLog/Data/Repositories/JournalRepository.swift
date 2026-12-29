@@ -19,8 +19,13 @@ protocol JournalRepository: Sendable {
     var currentUserId: UUID { get async }
 
     /// Existing journal for a fixture, if any. Guarantees at most one entry
-    /// per user per fixture.
+    /// per user per (provider, fixture).
     func journal(forFixtureId fixtureId: Int) async throws -> MatchJournal?
+
+    /// Provider-pinned lookup: fixture ids repeat across providers, so a
+    /// journal for a fixture discovered from one provider must be looked up
+    /// with that same provider.
+    func journal(forFixtureId fixtureId: Int, provider: MatchDataProviderID) async throws -> MatchJournal?
 
     /// Returns the existing journal when present, otherwise creates one and
     /// persists the match snapshot info with it.
@@ -59,4 +64,10 @@ enum JournalRepositoryError: Error, Equatable {
     case journalNotFound(UUID)
     case encodingFailed
     case decodingFailed
+}
+
+extension JournalRepository {
+    func journal(forFixtureId fixtureId: Int, provider: MatchDataProviderID) async throws -> MatchJournal? {
+        try await journal(forFixtureId: fixtureId)
+    }
 }

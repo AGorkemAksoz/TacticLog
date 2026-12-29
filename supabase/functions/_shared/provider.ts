@@ -7,7 +7,7 @@ const PROVIDER_BASE = "https://v3.football.api-sports.io";
 
 export type ProviderOutcome =
   | { ok: true; response: unknown; paging: unknown; quota: QuotaSnapshot | null }
-  | { ok: false; kind: "rate_limited" | "timeout" | "quota" | "error"; message: string; retryAfterSeconds?: number; quota: QuotaSnapshot | null };
+  | { ok: false; kind: "rate_limited" | "timeout" | "quota" | "error"; message: string; retryAfterSeconds?: number; httpStatus?: number; quota: QuotaSnapshot | null };
 
 /** Parse the documented quota headers. Absent headers stay null. */
 export function parseQuotaHeaders(headers: Headers, nowMs: number): QuotaSnapshot | null {
@@ -72,14 +72,15 @@ export async function callProvider(
       kind: "rate_limited",
       message: "provider per-minute rate limit reached",
       retryAfterSeconds: 60,
+      httpStatus: 429,
       quota,
     };
   }
   if (res.status === 499) {
-    return { ok: false, kind: "timeout", message: "provider request timeout (499)", retryAfterSeconds: 5, quota };
+    return { ok: false, kind: "timeout", message: "provider request timeout (499)", retryAfterSeconds: 5, httpStatus: 499, quota };
   }
   if (!res.ok) {
-    return { ok: false, kind: "error", message: `provider returned HTTP ${res.status}`, quota };
+    return { ok: false, kind: "error", message: `provider returned HTTP ${res.status}`, httpStatus: res.status, quota };
   }
 
   let body: unknown;

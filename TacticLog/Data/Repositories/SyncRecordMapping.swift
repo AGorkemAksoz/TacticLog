@@ -30,6 +30,7 @@ extension SyncingJournalRepository {
             "id": .string(record.id.uuidString),
             "userId": .string(userId.uuidString),
             "fixtureId": .number(Double(record.fixtureId)),
+            "provider": .string(record.providerRaw),
             "analysisStatus": .string(record.analysisStatusRaw),
             "currentPhase": .string(record.currentPhaseRaw),
             "matchSnapshot": snapshot,
@@ -144,6 +145,7 @@ extension SyncingJournalRepository {
             id: row.id,
             userId: uuid(row, "userId") ?? fallbackUserId,
             fixtureId: fixtureId,
+            providerRaw: text(row, "provider") ?? MatchDataProviderID.apiFootball.rawValue,
             analysisStatusRaw: status,
             currentPhaseRaw: phase,
             createdAt: createdAt,
@@ -161,6 +163,7 @@ extension SyncingJournalRepository {
             let snapshotData = data(from: row.values["matchSnapshot"])
         else { return false }
         record.fixtureId = fixtureId
+        record.providerRaw = text(row, "provider") ?? record.providerRaw
         record.analysisStatusRaw = status
         record.currentPhaseRaw = phase
         record.matchSnapshotData = snapshotData

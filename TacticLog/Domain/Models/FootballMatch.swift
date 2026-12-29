@@ -1,10 +1,20 @@
 import Foundation
 
+/// Which upstream the `football` Edge Function used for a payload. Every
+/// provider keeps its own fixture-id space (API-Football ~7 digits,
+/// Highlightly ~10), so any stored provider id — journal snapshots included
+/// — must stay tagged with the provider that minted it.
+enum MatchDataProviderID: String, Codable, Sendable, CaseIterable {
+    case apiFootball = "api-football"
+    case highlightly
+}
+
 /// A football fixture as provided by the external data provider.
 /// Contains only official provider data — never user opinions.
 struct FootballMatch: Identifiable, Hashable {
     let id: Int
     let providerFixtureId: Int
+    let provider: MatchDataProviderID
     let homeTeam: Team
     let awayTeam: Team
     let competition: Competition
@@ -15,6 +25,7 @@ struct FootballMatch: Identifiable, Hashable {
 
     init(
         providerFixtureId: Int,
+        provider: MatchDataProviderID = .apiFootball,
         homeTeam: Team,
         awayTeam: Team,
         competition: Competition,
@@ -25,6 +36,7 @@ struct FootballMatch: Identifiable, Hashable {
     ) {
         self.id = providerFixtureId
         self.providerFixtureId = providerFixtureId
+        self.provider = provider
         self.homeTeam = homeTeam
         self.awayTeam = awayTeam
         self.competition = competition

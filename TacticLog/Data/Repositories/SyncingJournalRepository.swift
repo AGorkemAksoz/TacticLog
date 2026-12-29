@@ -90,6 +90,11 @@ final class SyncingJournalRepository: JournalRepository {
         return try await local.journal(forFixtureId: fixtureId)
     }
 
+    func journal(forFixtureId fixtureId: Int, provider: MatchDataProviderID) async throws -> MatchJournal? {
+        adoptActiveIdentity()
+        return try await local.journal(forFixtureId: fixtureId, provider: provider)
+    }
+
     @discardableResult
     func startAnalysis(for match: FootballMatch) async throws -> MatchJournal {
         adoptActiveIdentity()

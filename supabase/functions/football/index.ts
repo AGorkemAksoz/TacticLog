@@ -98,6 +98,7 @@ const intEnv = (name: string, fallback: number): number => {
 
 const config: FunctionConfig = {
   providerApiKey: Deno.env.get("API_FOOTBALL_KEY") ?? "",
+  highlightlyApiKey: Deno.env.get("HIGHLIGHTLY_API_KEY") ?? "",
   jwtKeys: keySourceFromEnv(Deno.env),
   userRateLimit: { calls: intEnv("USER_RATE_LIMIT_CALLS", 30), windowSeconds: intEnv("USER_RATE_LIMIT_WINDOW", 60) },
   quotaGuardRemaining: intEnv("QUOTA_GUARD_REMAINING", 3),

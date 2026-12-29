@@ -8,18 +8,20 @@ import Supabase
 /// Scripted transport: responses keyed by "operation", "operation:league"
 /// or "operation:date", every call recorded for assertions.
 private actor FakeTransport: FootballProxyTransport {
-    var responses: [String: Result<Data, any Error>] = [:]
+    var responses: [String: Result<ProxyResponse, any Error>] = [:]
     var calls: [(operation: String, params: [String: String])] = []
 
-    func respond(_ data: String, for key: String) {
-        responses[key] = .success(Data(data.utf8))
+    func respond(
+        _ data: String, for key: String = "*", provider: MatchDataProviderID = .apiFootball
+    ) {
+        responses[key] = .success(ProxyResponse(data: Data(data.utf8), provider: provider))
     }
 
     func fail(with error: any Error, for key: String = "*") {
         responses[key] = .failure(error)
     }
 
-    func fetch(operation: String, params: [String: String]) async throws -> Data {
+    func fetch(operation: String, params: [String: String]) async throws -> ProxyResponse {
         let key = params["league"].map { "\(operation):\($0)" }
             ?? params["date"].map { "\(operation):\($0)" }
             ?? operation
@@ -691,5 +693,120 @@ struct CompetitionConfigTests {
         #expect(CompetitionConfig.seasonYear(for: date("2026-08-01T00:00:00Z")) == 2026)
         #expect(CompetitionConfig.seasonYear(for: date("2027-02-15T00:00:00Z")) == 2026,
                 "February belongs to the season that started the previous summer")
+    }
+}
+
+// MARK: - Provider routing (Highlightly fallback)
+
+struct ProviderRoutingTests {
+    private static let istanbul = TimeZone(identifier: "Europe/Istanbul")!
+
+    /// One HL-shaped (already AF-normalized) fixture: big provider id,
+    /// an id API-Football would never mint.
+    private static let bigIdFixtureJSON = """
+    [{ "fixture": { "id": 1337000123, "status": { "short": "FT", "elapsed": 90 },
+                    "date": "2027-01-02T17:00:00+00:00" },
+       "league": { "id": 39, "name": "Premier League", "country": "England" },
+       "teams": { "home": { "id": 1, "name": "HL Home" }, "away": { "id": 2, "name": "HL Away" } },
+       "goals": { "home": 2, "away": 4 } }]
+    """
+
+    private func dayStart(_ ymd: String) -> Date {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = Self.istanbul
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = Self.istanbul
+        formatter.dateFormat = "yyyy-MM-dd"
+        return calendar.startOfDay(for: formatter.date(from: ymd)!)
+    }
+
+    @Test("the default day query is unpinned and its fixtures carry api-football")
+    func defaultDayQueryIsUnpinned() async throws {
+        let transport = FakeTransport()
+        await transport.respond(Self.bigIdFixtureJSON, for: "fixtures:2027-01-02")
+        let provider = RemoteMatchProvider(transport: transport, timeZone: Self.istanbul)
+
+        let matches = try await provider.matches(competitionID: nil, on: dayStart("2027-01-02"))
+
+        #expect(matches.map(\.provider) == [.apiFootball])
+        let calls = await transport.calls
+        #expect(calls[0].params["provider"] == nil,
+                "the primary path sends no provider pin so the proxy runs AF-first with fallback")
+    }
+
+    @Test("a pinned Highlightly query forwards the pin and tags its fixtures")
+    func pinnedHighlightlyDayQuery() async throws {
+        let transport = FakeTransport()
+        await transport.respond(Self.bigIdFixtureJSON, for: "fixtures:2027-01-02",
+                                provider: .highlightly)
+        let provider = RemoteMatchProvider(transport: transport, timeZone: Self.istanbul)
+
+        let matches = try await provider.matches(
+            competitionID: nil, on: dayStart("2027-01-02"), provider: .highlightly)
+
+        #expect(matches.map(\.provider) == [.highlightly])
+        #expect(matches.first?.providerFixtureId == 1337000123)
+        let calls = await transport.calls
+        #expect(calls[0].params["provider"] == "highlightly")
+    }
+
+    @Test("detail lookups forward the provider pin so the id resolves upstream")
+    func detailLookupsForwardPin() async throws {
+        let transport = FakeTransport()
+        await transport.respond(Self.bigIdFixtureJSON, provider: .highlightly)
+        let provider = RemoteMatchProvider(transport: transport, timeZone: Self.istanbul)
+
+        let pinned = try await provider.match(fixtureID: 1337000123, provider: .highlightly)
+        #expect(pinned?.provider == .highlightly)
+
+        _ = try await provider.lineups(fixtureID: 1337000123, provider: .highlightly)
+        _ = try await provider.match(fixtureID: 1337000123) // legacy AF path
+
+        let calls = await transport.calls
+        #expect(calls.map { $0.params["provider"] } == ["highlightly", "highlightly", nil],
+                "only pinned lookups carry the provider parameter")
+    }
+
+    @Test("capabilities widens the date gate from the proxy status payload")
+    func capabilitiesFromStatus() async throws {
+        let transport = FakeTransport()
+        await transport.respond("""
+        { "providers": {
+            "api-football": { "configured": true, "plan": "free",
+                              "dateRange": { "from": "2026-12-28", "to": "2026-12-30" } },
+            "highlightly": { "configured": true, "plan": "basic" } },
+          "supportedDateRange": { "from": "2026-11-29", "to": "2027-01-28" } }
+        """, for: "status")
+        let provider = RemoteMatchProvider(transport: transport, timeZone: Self.istanbul)
+
+        let capabilities = try #require(await provider.capabilities())
+        #expect(capabilities.highlightlyConfigured)
+        let range = try #require(capabilities.supportedDateRange)
+        // The window names whole calendar days: [startOfDay(from),
+        // startOfDay(to)+1) in the provider's timezone.
+        #expect(range.start == dayStart("2026-11-29"))
+        #expect(range.end == dayStart("2027-01-29"))
+        #expect(range.contains(dayStart("2027-01-28")), "the last day of the window answers")
+
+        let calls = await transport.calls
+        #expect(calls.first?.operation == "status")
+    }
+
+    @Test("a status payload without a fallback window keeps the narrow local gate")
+    func capabilitiesWithoutFallback() async throws {
+        let transport = FakeTransport()
+        await transport.respond("""
+        { "providers": {
+            "api-football": { "configured": true, "plan": "free",
+                              "dateRange": { "from": "2026-12-28", "to": "2026-12-30" } },
+            "highlightly": { "configured": false, "plan": null } },
+          "supportedDateRange": null }
+        """, for: "status")
+        let provider = RemoteMatchProvider(transport: transport, timeZone: Self.istanbul)
+
+        let capabilities = try #require(await provider.capabilities())
+        #expect(!capabilities.highlightlyConfigured)
+        #expect(capabilities.supportedDateRange == nil)
     }
 }

@@ -11,9 +11,10 @@
 // Anything beyond this allow-list is rejected before touching the provider;
 // arbitrary upstream URLs are impossible by construction.
 
-import type { OperationName, ProviderRequest } from "./types.ts";
+import type { OperationName, ProviderRequest, ProviderRoute } from "./types.ts";
 
 const PATHS: Record<OperationName, string> = {
+  status: "",
   leagues: "/leagues",
   fixtures: "/fixtures",
   fixtureDetail: "/fixtures",
@@ -94,6 +95,7 @@ const nonEmptyString = (max: number) => (v: unknown): string | null =>
     : `must be a string of at most ${max} characters`;
 
 const RULES: Record<OperationName, Record<string, ParamRule>> = {
+  status: {},
   leagues: {
     id: { validate: intInRange(1, 100_000) },
     season: { validate: seasonString },
@@ -121,21 +123,29 @@ const RULES: Record<OperationName, Record<string, ParamRule>> = {
     timezone: { validate: ianaTimezone },
   },
   fixtureDetail: {
-    id: { required: true, validate: intInRange(1, 10_000_000) },
+    // Upper bound covers both providers' id spaces: API-Football fixtures
+    // are ~7 digits, Highlightly event ids ~10 digits (1.3e9 range).
+    id: { required: true, validate: intInRange(1, 2_000_000_000) },
   },
   lineups: {
-    fixture: { required: true, validate: intInRange(1, 10_000_000) },
+    fixture: { required: true, validate: intInRange(1, 2_000_000_000) },
     team: { validate: intInRange(1, 100_000) },
     player: { validate: intInRange(1, 1_000_000) },
     type: { validate: oneOf(new Set(["startXI", "substitutes"]), "type") },
   },
   events: {
-    fixture: { required: true, validate: intInRange(1, 10_000_000) },
+    fixture: { required: true, validate: intInRange(1, 2_000_000_000) },
     team: { validate: intInRange(1, 100_000) },
     player: { validate: intInRange(1, 1_000_000) },
     type: { validate: oneOf(new Set(["goal", "card", "subst", "var"]), "type") },
   },
 };
+
+/** Operations that accept the client-side `provider` routing hint. The
+ *  value selects which upstream answers the request; it is never forwarded
+ *  to a provider (see validateOperation). */
+const PROVIDER_PARAM_OPS = new Set<OperationName>(["fixtures", "fixtureDetail", "lineups", "events"]);
+const PROVIDER_VALUES = new Set(["api-football", "highlightly"]);
 
 function filterSet(v: unknown, allowed: Set<string>, label: string): string | null {
   if (typeof v !== "string") return `must be '-' joined ${label} codes`;
@@ -156,7 +166,7 @@ function validateCombinations(op: OperationName, params: Record<string, unknown>
     }
     if (params.ids !== undefined) {
       const extra = Object.keys(params).filter((k) =>
-        k !== "ids" && k !== "page" && k !== "matchStatus" && k !== "timezone");
+        k !== "ids" && k !== "page" && k !== "matchStatus" && k !== "timezone" && k !== "provider");
       if (extra.length > 0) {
         return "ids cannot be combined with other filters";
       }
@@ -192,6 +202,7 @@ export function validateOperation(
   const params = (rawParams ?? {}) as Record<string, unknown>;
 
   let hint: string | undefined;
+  let providerRoute = "auto" as ProviderRequest["providerRoute"];
   const upstream: Record<string, string> = {};
   const errors: string[] = [];
 
@@ -201,6 +212,16 @@ export function validateOperation(
       const err = oneOf(TTL_HINTS, "matchStatus")(value);
       if (err) errors.push(`matchStatus: ${err}`);
       else hint = String(value);
+      continue;
+    }
+    if (key === "provider") {
+      // Routing hint only; never forwarded upstream. "api-football" is the
+      // default pipeline (AF first, Highlightly fallback where eligible);
+      // "highlightly" pins the request to the fallback provider.
+      const err = oneOf(PROVIDER_VALUES, "provider")(value);
+      if (err) errors.push(`provider: ${err}`);
+      else if (!PROVIDER_PARAM_OPS.has(op)) errors.push(`provider is not supported for ${op}`);
+      else if (String(value) === "highlightly") providerRoute = "highlightly";
       continue;
     }
     const rule = RULES[op][key];
@@ -230,15 +251,23 @@ export function validateOperation(
       operation: op,
       path: PATHS[op],
       params: upstream,
-      cacheKey: normalizedCacheKey(op, upstream),
+      cacheKey: normalizedCacheKey(op, upstream, providerRoute),
+      providerRoute,
       matchStatusHint: hint,
     },
   };
 }
 
-/** Cache key shared across users: operation + sorted provider params.
- *  Two devices asking for the same provider request hit one cache entry. */
-export function normalizedCacheKey(op: OperationName, params: Record<string, string>): string {
+/** Cache key shared across users: operation + sorted provider params, plus a
+ *  route suffix only for pinned-highlightly requests so the same parameters
+ *  answered by different providers never share a cache entry. Auto (AF-first)
+ *  entries keep the legacy key shape. */
+export function normalizedCacheKey(
+  op: OperationName,
+  params: Record<string, string>,
+  route: ProviderRoute = "auto",
+): string {
   const sorted = Object.keys(params).sort().map((k) => `${k}=${params[k]}`).join("&");
-  return `${op}:{${sorted}}`;
+  const base = `${op}:{${sorted}}`;
+  return route === "highlightly" ? `${base}@hl` : base;
 }

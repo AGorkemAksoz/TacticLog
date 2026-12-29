@@ -18,9 +18,13 @@ struct LocalJournalRepositoryTests {
         return LocalJournalRepository(container: container)
     }
 
-    private func makeMatch() -> FootballMatch {
+    private func makeMatch(
+        fixtureId: Int = 900_001,
+        provider: MatchDataProviderID = .apiFootball
+    ) -> FootballMatch {
         FootballMatch(
-            providerFixtureId: 900_001,
+            providerFixtureId: fixtureId,
+            provider: provider,
             homeTeam: Team(id: 1, name: "Arsenal", code: "ARS"),
             awayTeam: Team(id: 2, name: "Man City", code: "MCI"),
             competition: MockFootballData.premierLeague,
@@ -43,6 +47,32 @@ struct LocalJournalRepositoryTests {
         #expect(entries.count == 1)
         #expect(first.analysisStatus == .inProgress)
         #expect(first.currentPhase == .preMatch)
+    }
+
+    @Test("the same fixture id under different providers is two journals")
+    func journalsAreScopedPerProvider() async throws {
+        let repository = try makeRepository()
+        let afMatch = makeMatch()
+        let hlMatch = makeMatch(fixtureId: 900_001, provider: .highlightly)
+
+        let afJournal = try await repository.startAnalysis(for: afMatch)
+        let hlJournal = try await repository.startAnalysis(for: hlMatch)
+
+        #expect(afJournal.id != hlJournal.id, "id spaces must not collide")
+        #expect(afJournal.provider == .apiFootball)
+        #expect(hlJournal.provider == .highlightly)
+
+        // Lookups stay in their own provider's id space.
+        let found = try await repository.journal(forFixtureId: 900_001, provider: .highlightly)
+        #expect(found?.id == hlJournal.id)
+        let legacy = try await repository.journal(forFixtureId: 900_001)
+        #expect(legacy?.id == afJournal.id, "the provider-less lookup keeps API-Football semantics")
+
+        // The snapshot keeps the serving provider so My Journal can reopen
+        // the fixture upstream later.
+        let entries = try await repository.allEntries()
+        let hlEntry = try #require(entries.first { $0.journal.id == hlJournal.id })
+        #expect(hlEntry.matchInfo.provider == .highlightly)
     }
 
     @Test("Notes and snapshots persist with their journal and survive round-trip")

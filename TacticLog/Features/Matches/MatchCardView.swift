@@ -21,7 +21,9 @@ struct MatchCardView: View {
             }
         }
         .task(id: match.providerFixtureId) {
-            lineups = try? await environment.matchProvider.lineups(fixtureID: match.providerFixtureId)
+            lineups = try? await environment.matchProvider.lineups(
+                fixtureID: match.providerFixtureId, provider: match.provider
+            )
         }
     }
 

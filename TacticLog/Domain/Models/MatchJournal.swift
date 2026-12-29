@@ -40,6 +40,9 @@ struct MatchJournal: Identifiable, Hashable {
     let id: UUID
     let userId: UUID
     let fixtureId: Int
+    /// Provider whose fixture-id space `fixtureId` belongs to; journals are
+    /// unique per (user, provider, fixture).
+    let provider: MatchDataProviderID
     var analysisStatus: AnalysisStatus
     var currentPhase: AnalysisPhase
     let createdAt: Date
@@ -49,6 +52,7 @@ struct MatchJournal: Identifiable, Hashable {
         id: UUID = UUID(),
         userId: UUID,
         fixtureId: Int,
+        provider: MatchDataProviderID = .apiFootball,
         analysisStatus: AnalysisStatus = .inProgress,
         currentPhase: AnalysisPhase = .preMatch,
         createdAt: Date = .now,
@@ -57,6 +61,7 @@ struct MatchJournal: Identifiable, Hashable {
         self.id = id
         self.userId = userId
         self.fixtureId = fixtureId
+        self.provider = provider
         self.analysisStatus = analysisStatus
         self.currentPhase = currentPhase
         self.createdAt = createdAt

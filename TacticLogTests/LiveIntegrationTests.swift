@@ -122,9 +122,9 @@ struct LiveProviderTests {
         )
         // Free plan: `date` is accepted only inside the current +/-1 day
         // window and without a league/season filter.
-        let data = try await transport.fetch(
+        let response = try await transport.fetch(
             operation: "fixtures", params: ["date": LiveEnv.providerDate()])
-        let fixtures = APIFootballMapper.mapFixtures(data)
+        let fixtures = APIFootballMapper.mapFixtures(response.data, provider: response.provider)
         #expect(!fixtures.isEmpty, "provider returned a page without fixtures")
 
         // Detail + lineups + events for a real fixture through the provider.
@@ -147,10 +147,10 @@ struct LiveProviderTests {
             ensureSession: { await store.ensureAnonymousSession() }
         )
         // league + historical season is the documented free-plan path.
-        let data = try await transport.fetch(operation: "fixtures", params: [
+        let response = try await transport.fetch(operation: "fixtures", params: [
             "league": "203", "season": "2024",
         ])
-        let fixtures = APIFootballMapper.mapFixtures(data)
+        let fixtures = APIFootballMapper.mapFixtures(response.data, provider: response.provider)
         let finished = fixtures.first { match in
             if case .finished = match.status { return true }
             return false

@@ -303,3 +303,50 @@ single-page) or page until `offset + returned >= totalCount` and de-dupe by id.
 not pagination (yet), not league mapping, not timezone, not an app bug. HL
 covers all those days and is the fix once integration is approved — with the
 pagination rule above.
+
+---
+
+# Integration addendum (2026-12-29 — HL shipped as the `football` fallback)
+
+The spike's verdict landed in production. `football` now answers with
+API-Football **first**; Highlightly is tried only when AF yields no result
+(upstream error, free-plan date rejection, quota, timeout, or a successful
+but empty day) and the request is answerable from HL (known league mapping,
+date inside HL's ±30-day window, HL quota guard green). Dates outside the
+AF free-plan window skip AF entirely when HL is configured, so an
+out-of-window day costs zero AF quota. Policy lives in `_shared/fallback.ts`,
+the client + AF-shape normalizers in `_shared/highlightly.ts`; the HL key is
+the `HIGHLIGHTLY_API_KEY` Supabase secret — the app never talks to HL.
+
+Rules that shipped:
+
+- **Pagination**: date-only HL queries page until `totalCount` is covered and
+  de-dupe by fixture id (the Jan 2 page-2 trap above); fixtures are filtered
+  server-side to the requested *local* day, queried as the 1–2 UTC dates that
+  day spans (`/matches` rejects `from`/`to`).
+- **Quota guard**: `x-ratelimit-requests-remaining` is tracked in the cache
+  table; remaining ≤ 2 opens a cooldown until the next UTC midnight
+  (fail-closed), so a depleted HL day degrades to today's behaviour instead
+  of erroring.
+- **Provider tagging**: every success envelope carries `provider`; HL-served
+  cache keys are `@hl`-suffixed (legacy AF keys unchanged). Clients must keep
+  ids in their provider's space: `FootballMatch.provider` is threaded through
+  detail/lineup/events lookups (pinned `provider=highlightly`) and journals
+  gained `provider` (`match_journals.provider`, unique
+  `(user_id, provider, fixture_id)`, migration `20261229120000_journal_provider`).
+- **`status` operation** reports provider configuration and the effective
+  date window; the Matches tab widens its local date gate from it, so HL
+  days no longer show the "rolling window" restriction.
+
+Live verification (same day, post-deploy): `status` → `highlightly.configured
+= true`, window 2026-11-29 → 2027-01-28; `2026-12-29` → `provider:
+"api-football"` (110 fixtures, primary untouched); `2027-01-06` (AF window +8)
+→ `provider: "highlightly"`, 4 PL fixtures in AF shape with AF league id 39,
+second call `cached: true`; pinned HL `fixtureDetail` returned the fixture
+with lineups (0 events — a not-started match). Test suites: TS 58/58
+(`fallback.test.ts` uses real captured HL payloads), Swift 125/125.
+
+Remaining caveat: one Jan 6 "PL" entry (Ipswich–Coventry) looks like an
+HL league mis-attribution rather than a Premier League fixture — worth a
+spot-check when the date arrives; ids/normalization are otherwise exact.
+`highlightly-probe` is read-only and can be undeployed at any time.

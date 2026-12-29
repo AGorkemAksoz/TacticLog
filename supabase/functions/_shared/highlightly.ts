@@ -1,0 +1,459 @@
+// Highlightly Football API client + HL → API-Football response normalizer.
+//
+// Highlightly answers the same three surfaces the app consumes (fixture
+// lists, fixture detail with events, lineups). Every payload is rewritten
+// into the exact API-Football v3 wire shape the iOS client already decodes
+// (APIFootballDTOs), with two provider-aware adjustments:
+//   - `league.id` carries the *API-Football* league id (verified mapping in
+//     fallback.ts), so competition filtering keeps working unchanged;
+//   - fixture ids keep Highlightly's own space (~1.3e9) and are tagged
+//     provider-side through the response envelope.
+// The normalizer is total: unknown HL statuses/event types degrade to the
+// same "safest value" the AF mapper uses instead of dropping fixtures.
+
+import type { FunctionDeps, ProviderRequest, QuotaSnapshot } from "./types.ts";
+import {
+  AF_LEAGUE_COUNTRIES,
+  AF_LEAGUE_NAMES,
+  HL_LEAGUE_IDS,
+  localDayBounds,
+  utcDatesForLocalDay,
+} from "./fallback.ts";
+
+const HL_BASE = "https://soccer.highlightly.net";
+const HL_PAGE_LIMIT = 100;
+const HL_MAX_PAGES = 5; // safety valve: a league-date query is single-page in practice
+
+// ---------------------------------------------------------------------------
+// Raw HL shapes (only the fields the normalizer reads).
+// ---------------------------------------------------------------------------
+
+interface HLTeamRef {
+  id?: number;
+  name?: string;
+  logo?: string;
+}
+interface HLFixture {
+  id?: number;
+  date?: string;
+  round?: string | null;
+  state?: { clock?: number | null; score?: { current?: string | null; penalties?: string | null } | null; description?: string };
+  homeTeam?: HLTeamRef;
+  awayTeam?: HLTeamRef;
+  league?: { id?: number; name?: string; season?: number; logo?: string } | null;
+  venue?: { name?: string | null; city?: string | null } | null;
+  events?: HLEvent[] | null;
+}
+interface HLEvent {
+  time?: string | number | null;
+  type?: string | null;
+  team?: HLTeamRef | null;
+  player?: string | null;
+  playerId?: number | null;
+  assist?: string | null;
+  substituted?: string | null;
+}
+interface HLLineupPlayer {
+  id?: number;
+  name?: string;
+  number?: number | null;
+  position?: string | null;
+}
+interface HLTeamLineup {
+  id?: number;
+  name?: string;
+  logo?: string;
+  formation?: string | null;
+  initialLineup?: HLLineupPlayer[][] | null;
+  substitutes?: HLLineupPlayer[] | null;
+}
+interface HLPagination {
+  totalCount?: number;
+  offset?: number;
+  limit?: number;
+}
+
+// ---------------------------------------------------------------------------
+// Fetch
+// ---------------------------------------------------------------------------
+
+export type HLOutcome =
+  | { ok: true; data: unknown; pagination: HLPagination | null; quota: QuotaSnapshot | null }
+  | {
+    ok: false;
+    kind: "rate_limited" | "timeout" | "quota" | "error";
+    message: string;
+    httpStatus?: number;
+    retryAfterSeconds?: number;
+    quota: QuotaSnapshot | null;
+  };
+
+/** Parse HL's per-UTC-day quota headers (`x-ratelimit-requests-*`). */
+export function parseHLQuota(headers: Headers, nowMs: number): QuotaSnapshot | null {
+  const num = (name: string): number | null => {
+    const raw = headers.get(name);
+    return raw === null || !/^\d+$/.test(raw) ? null : Number(raw);
+  };
+  const remainingDay = num("x-ratelimit-requests-remaining");
+  const limitDay = num("x-ratelimit-requests-limit");
+  if (remainingDay === null && limitDay === null) return null;
+  return { remainingDay, limitDay, remainingMinute: null, limitMinute: null, observedAtMs: nowMs };
+}
+
+/** One HL GET. Never throws. Uses the shared timeout setting. */
+export async function hlFetch(
+  deps: FunctionDeps,
+  path: string,
+  params: Record<string, string>,
+): Promise<HLOutcome> {
+  const { config, log } = deps;
+  const url = new URL(path, HL_BASE);
+  for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), config.providerTimeoutMs);
+  let res: Response;
+  try {
+    res = await deps.fetch(url.toString(), {
+      method: "GET",
+      headers: { "x-rapidapi-key": config.highlightlyApiKey },
+      signal: controller.signal,
+    });
+  } catch (err) {
+    clearTimeout(timer);
+    const message = err instanceof Error && err.name === "AbortError"
+      ? "highlightly request timed out"
+      : "highlightly unreachable";
+    log(`highlightly ${path}: ${message}`);
+    return { ok: false, kind: message.includes("timed out") ? "timeout" : "error", message, quota: null };
+  }
+  clearTimeout(timer);
+
+  const quota = parseHLQuota(res.headers, deps.now());
+  if (res.status === 429) {
+    return { ok: false, kind: "rate_limited", message: "highlightly rate limit reached", retryAfterSeconds: 60, httpStatus: 429, quota };
+  }
+  if (!res.ok) {
+    return { ok: false, kind: "error", message: `highlightly returned HTTP ${res.status}`, httpStatus: res.status, quota };
+  }
+  try {
+    const body = (await res.json()) as { data?: unknown; pagination?: HLPagination };
+    // HL endpoints answer `{ data, pagination, plan }` (some detail/lineup
+    // endpoints answer bare objects; `data ?? body` covers both shapes).
+    return { ok: true, data: body?.data ?? body, pagination: body?.pagination ?? null, quota };
+  } catch {
+    return { ok: false, kind: "error", message: "highlightly returned malformed JSON", quota };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Normalizers: HL → API-Football wire shape
+// ---------------------------------------------------------------------------
+
+/** HL state → AF fixture.status short codes (mapper expectations verified
+ *  against APIFootballMapper.mapStatus). */
+export function hlStatusToAF(
+  state: HLFixture["state"],
+): { short: string; long: string; elapsed: number | null } {
+  const desc = (state?.description ?? "").toLowerCase();
+  const clock = typeof state?.clock === "number" ? state.clock : null;
+  if (desc.includes("finish") || desc.includes("complete")) return { short: "FT", long: "Match Finished", elapsed: clock ?? 90 };
+  if (desc.includes("halftime") || desc.includes("half-time") || desc.includes("half time")) return { short: "HT", long: "Halftime", elapsed: 45 };
+  if (desc.includes("postpone")) return { short: "POSTP", long: "Postponed", elapsed: null };
+  if (desc.includes("cancel")) return { short: "CANC", long: "Match Cancelled", elapsed: null };
+  if (desc.includes("abandon")) return { short: "ABD", long: "Abandoned", elapsed: null };
+  if (desc.includes("suspend")) return { short: "SUSP", long: "Match Suspended", elapsed: clock };
+  if (clock !== null || desc.includes("live") || desc.includes("first half") || desc.includes("second half")) {
+    const minute = clock ?? 1;
+    return minute > 45
+      ? { short: "2H", long: "Second Half", elapsed: minute }
+      : { short: "1H", long: "First Half", elapsed: minute };
+  }
+  return { short: "NS", long: "Not Started", elapsed: null };
+}
+
+/** HL "2 - 4" score string → AF goals object. */
+export function hlScoreToAF(current: string | null | undefined): { home: number; away: number } | null {
+  const match = typeof current === "string" ? current.match(/^\s*(\d+)\s*-\s*(\d+)\s*$/) : null;
+  return match ? { home: Number(match[1]), away: Number(match[2]) } : null;
+}
+
+/** HL folds stoppage time into the string ("90+3"); AF separates them. */
+export function parseHLTime(time: string | number | null | undefined): { elapsed: number | null; extra: number | null } {
+  const text = String(time ?? "").trim();
+  const match = text.match(/^(\d{1,3})(?:\s*\+\s*(\d{1,2}))?/);
+  if (!match) return { elapsed: null, extra: null };
+  return { elapsed: Number(match[1]), extra: match[2] === undefined ? null : Number(match[2]) };
+}
+
+const HL_EVENT_MAP: Record<string, { type: string; detail: string }> = {
+  "goal": { type: "Goal", detail: "Regular Goal" },
+  "penalty": { type: "Goal", detail: "Penalty" },
+  "penalty missed": { type: "Goal", detail: "Penalty Missed" },
+  "own goal": { type: "Goal", detail: "Own Goal" },
+  "yellow card": { type: "Card", detail: "Yellow Card" },
+  "red card": { type: "Card", detail: "Red Card" },
+  "second yellow card": { type: "Card", detail: "Yellow Second" },
+  "second yellow": { type: "Card", detail: "Yellow Second" },
+  "substitution": { type: "Subst", detail: "Substitution" },
+  "var": { type: "Var", detail: "VAR Check" },
+};
+
+export function hlEventToAF(event: HLEvent): Record<string, unknown> {
+  const key = (event.type ?? "").trim().toLowerCase();
+  const mapped = HL_EVENT_MAP[key] ?? { type: "Unknown", detail: event.type ?? "Unknown" };
+  const comments: string[] = [];
+  if (event.assist) comments.push(`${event.assist} (assist)`);
+  if (event.substituted) comments.push(`${event.substituted} out, ${event.player ?? "?"} in`);
+  return {
+    time: (() => {
+      const { elapsed, extra } = parseHLTime(event.time);
+      return { elapsed, extra };
+    })(),
+    team: event.team ? { id: event.team.id ?? null, name: event.team.name ?? null } : null,
+    player: event.player
+      ? { id: event.playerId ?? null, name: event.player }
+      : null,
+    type: mapped.type,
+    detail: mapped.detail,
+    comments: comments.length > 0 ? comments.join("; ") : null,
+  };
+}
+
+const HL_POSITION_MAP: Record<string, string> = {
+  goalkeeper: "G",
+  defender: "D",
+  midfielder: "M",
+  forward: "F",
+  attacker: "F",
+};
+
+function hlPlayerToAF(player: HLLineupPlayer): Record<string, unknown> {
+  const position = (player.position ?? "").trim().toLowerCase();
+  return {
+    player: {
+      id: player.id ?? null,
+      name: player.name ?? null,
+      number: player.number ?? null,
+      position: HL_POSITION_MAP[position] ?? "M",
+    },
+  };
+}
+
+function hlTeamLineupToAF(side: HLTeamLineup | undefined | null): Record<string, unknown> | null {
+  if (!side || side.id === undefined) return null;
+  // HL groups the starting XI by formation line; AF is a flat list.
+  const starters = (side.initialLineup ?? []).flat();
+  return {
+    team: { id: side.id, name: side.name ?? null, logo: side.logo ?? null },
+    formation: side.formation ?? null,
+    startXI: starters.map(hlPlayerToAF),
+    substitutes: (side.substitutes ?? []).map(hlPlayerToAF),
+  };
+}
+
+export function hlLineupsToAF(lineups: unknown): Record<string, unknown>[] {
+  const typed = lineups as { homeTeam?: HLTeamLineup; awayTeam?: HLTeamLineup } | null;
+  const entries = [hlTeamLineupToAF(typed?.homeTeam), hlTeamLineupToAF(typed?.awayTeam)];
+  return entries.filter((e): e is Record<string, unknown> => e !== null);
+}
+
+/** One HL fixture → one AF `/fixtures` list entry. */
+export function hlFixtureToAF(entry: HLFixture, afLeagueID: number): Record<string, unknown> {
+  const status = hlStatusToAF(entry.state);
+  const goals = hlScoreToAF(entry.state?.score?.current);
+  const finished = status.short === "FT";
+  return {
+    fixture: {
+      id: entry.id ?? null,
+      status,
+      date: entry.date ?? null,
+      venue: entry.venue?.name ? { name: entry.venue.name, city: entry.venue.city ?? null } : null,
+      round: entry.round ?? null,
+    },
+    league: {
+      id: afLeagueID, // AF id space: the client filters by enabled competitions
+      name: AF_LEAGUE_NAMES[afLeagueID] ?? entry.league?.name ?? null,
+      country: AF_LEAGUE_COUNTRIES[afLeagueID] ?? entry.league?.name ?? null,
+      season: entry.league?.season ?? null,
+      logo: entry.league?.logo ?? null,
+      round: entry.round ?? null,
+    },
+    teams: {
+      home: { id: entry.homeTeam?.id ?? null, name: entry.homeTeam?.name ?? null, logo: entry.homeTeam?.logo ?? null },
+      away: { id: entry.awayTeam?.id ?? null, name: entry.awayTeam?.name ?? null, logo: entry.awayTeam?.logo ?? null },
+    },
+    goals,
+    score: finished && goals ? { fulltime: goals, halftime: null } : null,
+  };
+}
+
+/** HL `/matches/{id}` entry → AF `fixtureDetail` entry (events embedded,
+ *  lineups attached when a lineup payload was fetched alongside). */
+export function hlDetailToAF(
+  entry: HLFixture,
+  afLeagueID: number,
+  lineupsPayload: unknown | null,
+): Record<string, unknown> {
+  const detail = hlFixtureToAF(entry, afLeagueID);
+  return {
+    ...detail,
+    events: (entry.events ?? []).map(hlEventToAF),
+    lineups: lineupsPayload === null ? [] : hlLineupsToAF(lineupsPayload),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Fixture list for one local calendar day, one competition.
+// ---------------------------------------------------------------------------
+
+export type HLListResult =
+  | { ok: true; fixtures: Record<string, unknown>[]; quota: QuotaSnapshot | null }
+  | { ok: false; outcome: HLOutcome & { ok: false } };
+
+/**
+ * Query `leagueId + date` for every UTC date the requested local day spans
+ * (1–2 queries), paginate past `totalCount` defensively, de-dupe by id and
+ * keep only kickoffs inside the local day — HL buckets its `date` filter by
+ * UTC while the client asked in its own timezone (spike: ordering is also
+ * not date-sorted on busy days, hence the pagination loop).
+ */
+export async function hlFixturesForLocalDay(
+  deps: FunctionDeps,
+  afLeagueID: number,
+  dateStr: string,
+  timezone: string,
+  hlLeagueID: number,
+): Promise<HLListResult> {
+  const bounds = localDayBounds(dateStr, timezone);
+  const dates = utcDatesForLocalDay(dateStr, timezone);
+  const byID = new Map<number, HLFixture>();
+  let lastQuota: QuotaSnapshot | null = null;
+
+  for (const date of dates) {
+    for (let page = 0; page < HL_MAX_PAGES; page++) {
+      const offset = page * HL_PAGE_LIMIT;
+      const outcome = await hlFetch(deps, "/matches", {
+        leagueId: String(hlLeagueID),
+        date,
+        limit: String(HL_PAGE_LIMIT),
+        offset: String(offset),
+      });
+      if (!outcome.ok) return { ok: false, outcome };
+      if (outcome.quota) lastQuota = outcome.quota;
+      const data = Array.isArray(outcome.data) ? outcome.data as HLFixture[] : [];
+      for (const fixture of data) {
+        if (typeof fixture.id === "number") byID.set(fixture.id, fixture);
+      }
+      const total = outcome.pagination?.totalCount;
+      if (data.length === 0 || data.length < HL_PAGE_LIMIT) break;
+      if (typeof total === "number" && offset + data.length >= total) break;
+      if (outcome.pagination === null) break; // no paging metadata: assume single page
+    }
+  }
+
+  const fixtures = [...byID.values()]
+    .filter((f) => {
+      const ms = f.date === undefined ? Number.NaN : Date.parse(f.date);
+      return Number.isFinite(ms) && ms >= bounds.startMs && ms < bounds.endMs;
+    })
+    .map((f) => hlFixtureToAF(f, afLeagueID))
+    .sort((a, b) => {
+      const date = (entry: Record<string, unknown>) => String((entry.fixture as { date?: string })?.date ?? "");
+      return date(a).localeCompare(date(b));
+    });
+  return { ok: true, fixtures, quota: lastQuota };
+}
+
+// ---------------------------------------------------------------------------
+// Operation orchestration (HL-routed list/detail/lineups/events)
+// ---------------------------------------------------------------------------
+
+export type HLServeResult =
+  | { ok: true; response: unknown; quota: QuotaSnapshot | null }
+  | { ok: false; outcome: HLOutcome & { ok: false } };
+
+/** Answer a (validated) request entirely from Highlightly, normalized into
+ *  the AF wire shape. The handler calls this for pinned `provider=
+ *  highlightly` requests and for fallback list queries. */
+export async function hlServeRequest(
+  deps: FunctionDeps,
+  request: ProviderRequest,
+): Promise<HLServeResult> {
+  const quotas: QuotaSnapshot[] = [];
+  const record = (q: QuotaSnapshot | null) => {
+    if (q) quotas.push(q);
+  };
+  const lastQuota = () => quotas.at(-1) ?? null;
+
+  if (request.operation === "fixtures") {
+    const date = request.params.date;
+    if (date === undefined) return { ok: false, outcome: { ok: false, kind: "error", message: "highlightly fixtures require a date", quota: null } };
+    const timezone = request.params.timezone ?? "UTC";
+    const afLeagueIDs = request.params.league !== undefined
+      ? [Number(request.params.league)]
+      : Object.keys(HL_LEAGUE_IDS).map(Number);
+    const all: Record<string, unknown>[] = [];
+    for (const afID of afLeagueIDs) {
+      const hlID = HL_LEAGUE_IDS[afID];
+      if (hlID === undefined) continue; // unmapped league: nothing HL can answer
+      const result = await hlFixturesForLocalDay(deps, afID, date, timezone, hlID);
+      if (!result.ok) return { ok: false, outcome: result.outcome };
+      record(result.quota);
+      all.push(...result.fixtures);
+    }
+    all.sort((a, b) => {
+      const date = (entry: Record<string, unknown>) => String((entry.fixture as { date?: string })?.date ?? "");
+      return date(a).localeCompare(date(b));
+    });
+    return { ok: true, response: all, quota: lastQuota() };
+  }
+
+  const fixtureID = request.params.id ?? request.params.fixture;
+  if (fixtureID === undefined) {
+    return { ok: false, outcome: { ok: false, kind: "error", message: "highlightly fixture id missing", quota: null } };
+  }
+
+  if (request.operation === "lineups") {
+    const outcome = await hlFetch(deps, `/lineups/${fixtureID}`, {});
+    record(outcome.ok ? outcome.quota : outcome.quota);
+    if (!outcome.ok) return { ok: false, outcome };
+    return { ok: true, response: hlLineupsToAF(outcome.data), quota: lastQuota() };
+  }
+
+  if (request.operation === "events") {
+    const outcome = await hlFetch(deps, `/events/${fixtureID}`, {});
+    record(outcome.ok ? outcome.quota : outcome.quota);
+    if (!outcome.ok) return { ok: false, outcome };
+    const data = Array.isArray(outcome.data) ? outcome.data as HLEvent[] : [];
+    return { ok: true, response: data.map(hlEventToAF), quota: lastQuota() };
+  }
+
+  // fixtureDetail: match entry (with events embedded) plus lineups when the
+  // side is known to exist yet (pre-match lineups legitimately come back
+  // empty, so a lineup failure must not sink the whole detail).
+  const detail = await hlFetch(deps, `/matches/${fixtureID}`, {});
+  record(detail.ok ? detail.quota : detail.quota);
+  if (!detail.ok) return { ok: false, outcome: detail };
+  const entries = Array.isArray(detail.data) ? detail.data as HLFixture[] : detail.data ? [detail.data as HLFixture] : [];
+  const entry = entries.find((e) => e && typeof e === "object" && e.id !== undefined);
+  if (!entry) return { ok: true, response: [], quota: lastQuota() }; // unknown to HL
+
+  const lineups = await hlFetch(deps, `/lineups/${fixtureID}`, {});
+  record(lineups.ok ? lineups.quota : lineups.quota);
+  const lineupsPayload = lineups.ok ? lineups.data : null;
+  const afLeagueID = entry.league?.id !== undefined ? hlToAFLeagueID(entry.league.id) : null;
+  if (afLeagueID === null) {
+    // Unmapped league: keep HL's own id — the client's competition filter
+    // simply drops the fixture rather than mislabeling it.
+    deps.log(`highlightly detail ${fixtureID}: league ${entry.league?.id} not mapped to an AF id`);
+  }
+  return { ok: true, response: [hlDetailToAF(entry, afLeagueID ?? (entry.league?.id ?? 0), lineupsPayload)], quota: lastQuota() };
+}
+
+function hlToAFLeagueID(hlLeagueID: number): number | null {
+  for (const [afID, hlID] of Object.entries(HL_LEAGUE_IDS)) {
+    if (hlID === hlLeagueID) return Number(afID);
+  }
+  return null;
+}
