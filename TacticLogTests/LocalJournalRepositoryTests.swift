@@ -173,6 +173,70 @@ struct LocalJournalRepositoryTests {
         #expect(info.venue == "Emirates Stadium")
     }
 
+    @Test("journal snapshots carry team ids and logo URLs")
+    func snapshotCarriesTeamIdsAndLogos() async throws {
+        let repository = try makeRepository()
+        let match = FootballMatch(
+            providerFixtureId: 900_010,
+            provider: .apiFootball,
+            homeTeam: Team(id: 40, name: "Tottenham", code: "TOT",
+                           logoURL: URL(string: "https://media.example/teams/40.png")),
+            awayTeam: Team(id: 51, name: "Brighton", code: "BHA"),
+            competition: MockFootballData.premierLeague,
+            kickoffDate: .now,
+            status: .scheduled,
+            score: nil
+        )
+        _ = try await repository.startAnalysis(for: match)
+        let info = try #require(try await repository.allEntries().first?.matchInfo)
+        // Team identity (not just names) must survive in the row: results
+        // render with real badges and a journal stays re-linkable to its
+        // teams even when a provider's spelling of a name changes.
+        #expect(info.homeTeamID == 40)
+        #expect(info.awayTeamID == 51)
+        #expect(info.homeTeamLogo == URL(string: "https://media.example/teams/40.png"))
+        #expect(info.awayTeamLogo == nil)
+    }
+
+    @Test("refreshSnapshot compares decoded values, not encoded bytes")
+    func refreshComparesDecodedValues() async throws {
+        let schema = Schema([
+            JournalRecord.self, NoteRecord.self, SnapshotRecord.self,
+            HalfTimeReviewRecord.self, PostMatchReviewRecord.self,
+            SyncCursorRecord.self,
+        ])
+        let container = try ModelContainer(
+            for: schema,
+            configurations: [ModelConfiguration(isStoredInMemoryOnly: true)]
+        )
+        let repository = LocalJournalRepository(container: container)
+        let match = makeMatch()
+        _ = try await repository.startAnalysis(for: match)
+
+        let context = container.mainContext
+        let record = try #require(
+            try context.fetch(FetchDescriptor<JournalRecord>()).first)
+        // Re-serialize the stored payload without changing its meaning:
+        // pretty-printed JSON, same decoded MatchSnapshotInfo, different
+        // bytes. Then mark the row as synced — a refresh that changes
+        // nothing must not re-dirty it or rewrite the blob.
+        let value = try JSONSerialization.jsonObject(with: record.matchSnapshotData)
+        record.matchSnapshotData = try JSONSerialization.data(
+            withJSONObject: value, options: [.prettyPrinted, .sortedKeys])
+        record.syncState = .synced
+        try context.save()
+
+        _ = try await repository.refreshSnapshot(for: match)
+
+        #expect(record.syncState == .synced,
+                "a value-equal refresh must not mark the row dirty")
+        let roundTrip = try JSONSerialization.data(
+            withJSONObject: try JSONSerialization.jsonObject(with: record.matchSnapshotData),
+            options: [.prettyPrinted, .sortedKeys])
+        #expect(record.matchSnapshotData == roundTrip,
+                "a value-equal refresh must leave the stored bytes alone")
+    }
+
     @Test("Snapshot rows written before enrichment still decode")
     func legacySnapshotInfoDecodes() throws {
         let legacy = Data(

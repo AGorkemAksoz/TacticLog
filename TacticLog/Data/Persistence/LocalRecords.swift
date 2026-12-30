@@ -213,6 +213,13 @@ struct MatchSnapshotInfo: Codable, Hashable {
     var venue: String?
     /// Provider league id (the domain `Competition.id`).
     var competitionID: Int?
+    /// Provider team ids and logo URLs. Identity, not just names: results
+    /// render with real badges offline, and a journal stays re-linkable to
+    /// its teams even when a provider changes how it spells a name.
+    var homeTeamID: Int?
+    var awayTeamID: Int?
+    var homeTeamLogo: URL?
+    var awayTeamLogo: URL?
 
     /// Score label for journal cards: "2 - 1" once known, "– –" otherwise.
     var scoreDisplay: String {
@@ -233,7 +240,11 @@ struct MatchSnapshotInfo: Codable, Hashable {
         homeScore: Int? = nil,
         awayScore: Int? = nil,
         venue: String? = nil,
-        competitionID: Int? = nil
+        competitionID: Int? = nil,
+        homeTeamID: Int? = nil,
+        awayTeamID: Int? = nil,
+        homeTeamLogo: URL? = nil,
+        awayTeamLogo: URL? = nil
     ) {
         self.fixtureId = fixtureId
         self.homeTeamName = homeTeamName
@@ -248,6 +259,10 @@ struct MatchSnapshotInfo: Codable, Hashable {
         self.awayScore = awayScore
         self.venue = venue
         self.competitionID = competitionID
+        self.homeTeamID = homeTeamID
+        self.awayTeamID = awayTeamID
+        self.homeTeamLogo = homeTeamLogo
+        self.awayTeamLogo = awayTeamLogo
     }
 
     /// Captures everything My Journal needs to render this fixture without
@@ -267,7 +282,11 @@ struct MatchSnapshotInfo: Codable, Hashable {
             homeScore: match.score?.home,
             awayScore: match.score?.away,
             venue: match.venue,
-            competitionID: match.competition.id
+            competitionID: match.competition.id,
+            homeTeamID: match.homeTeam.id,
+            awayTeamID: match.awayTeam.id,
+            homeTeamLogo: match.homeTeam.logoURL,
+            awayTeamLogo: match.awayTeam.logoURL
         )
     }
 }
