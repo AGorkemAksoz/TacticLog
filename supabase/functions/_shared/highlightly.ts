@@ -256,7 +256,10 @@ export function hlEventToAF(event: HLEvent): Record<string, unknown> {
   const mapped = HL_EVENT_MAP[key] ?? { type: "Unknown", detail: event.type ?? "Unknown" };
   const comments: string[] = [];
   if (event.assist) comments.push(`${event.assist} (assist)`);
-  if (event.substituted) comments.push(`${event.substituted} out, ${event.player ?? "?"} in`);
+  // Real HL payloads put the leaver in `player` and the newcomer in
+  // `substituted` (captured 45': Lewis-Skelly out → Guimarães in), so the
+  // human-readable comment must name `player` as the one coming off.
+  if (event.substituted) comments.push(`${event.player ?? "?"} out, ${event.substituted} in`);
   // AF carries structured participants: goals put the assist in `assist`;
   // substitutions put the OUT (starter) player in `player` and the IN
   // (bench) player in `assist` — on both providers (HL natively marks the

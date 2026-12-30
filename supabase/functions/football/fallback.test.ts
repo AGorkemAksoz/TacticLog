@@ -296,9 +296,12 @@ test("captured HL events normalize with stoppage time and team refs", () => {
   const card = hlEventToAF({ time: "45", type: "Yellow Card", player: "Z" });
   assert.equal(card.type, "Card");
   assert.equal(card.detail, "Yellow Card");
-  const subst = hlEventToAF({ time: "60", type: "Substitution", player: "In", substituted: "Out" });
+  // HL wire truth (captured payloads): `player` is the starter coming OFF,
+  // `substituted` the bench player coming ON — the comment must read that
+  // way, the same direction AF uses.
+  const subst = hlEventToAF({ time: "60", type: "Substitution", player: "Gallagher", substituted: "Bentancur" });
   assert.equal(subst.type, "Subst");
-  assert.match(String(subst.comments), /Out out, In in/);
+  assert.match(String(subst.comments), /Gallagher out, Bentancur in/);
 });
 
 test("HL events carry AF-structured assist and substitution direction", () => {
@@ -310,9 +313,9 @@ test("HL events carry AF-structured assist and substitution direction", () => {
   // either provider.
   const goal = hlEventToAF({ time: "12", type: "Goal", player: "Saka", assist: "Ødegaard" }) as any;
   assert.deepEqual(goal.assist, { id: null, name: "Ødegaard" });
-  const sub = hlEventToAF({ time: "60", type: "Substitution", player: "In", substituted: "Out" }) as any;
-  assert.equal(sub.player.name, "In", "incoming player stays in player");
-  assert.equal(sub.assist.name, "Out", "outgoing player travels in assist, matching AF");
+  const sub = hlEventToAF({ time: "60", type: "Substitution", player: "Gallagher", substituted: "Bentancur" }) as any;
+  assert.equal(sub.player.name, "Gallagher", "the OUT starter stays in player");
+  assert.equal(sub.assist.name, "Bentancur", "the IN bench player travels in assist, matching AF");
   const card = hlEventToAF({ time: "77", type: "Yellow Card", player: "Rice" }) as any;
   assert.equal(card.assist, null, "cards carry no assist reference");
 });
@@ -330,6 +333,7 @@ test("captured HL substitution keeps OUT in player and IN in assist", () => {
   assert.equal(af.time.elapsed, 45);
   assert.equal(af.player.name, "Myles Lewis-Skelly", "OUTGOING player stays in player");
   assert.equal(af.assist.name, "Bruno Guimarães", "INCOMING player rides in assist, matching AF");
+  assert.match(String(af.comments), /Lewis-Skelly out, Bruno Guimarães in/, "the comment names the leaver first");
   assert.equal(af.team.id, 36526);
 });
 
