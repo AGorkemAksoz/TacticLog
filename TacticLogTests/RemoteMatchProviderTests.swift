@@ -109,11 +109,14 @@ private func providerDate(_ text: String) -> String {
 struct RemoteFixtureMappingTests {
     @Test("Every provider status short lands on a real MatchStatus")
     func everyStatusShortMaps() {
-        // An unmapped short silently becomes .scheduled: an postponed or
+        // An unmapped short silently becomes .scheduled: a postponed or
         // abandoned game would show as upcoming and invite the user to a
-        // match that never kicks off. Every short either provider can put
-        // on a fixture must map, including API-Football's real "PSTP"
-        // spelling and the proxy's ABD/CANC variants.
+        // match that never kicks off. Documented API-Football v3 codes
+        // must map: PST (postponed) was observed in the saved 2026-12-29
+        // fixture payload, and AWD (technical loss) is a finished result.
+        // Undocumented aliases (PSTP, AWO) stay only as unverified
+        // insurance; the proxy's own labels (POSTP, ABD, CANC, LIVE…)
+        // must map because the app consumes them too.
         func map(_ short: String, elapsed: Int? = nil, extra: Int? = nil) -> MatchStatus {
             APIFootballMapper.mapStatus(
                 .init(short: short, long: nil, elapsed: elapsed, extra: extra))
@@ -124,11 +127,13 @@ struct RemoteFixtureMappingTests {
             Issue.record("\(short) must classify as live, got \(map(short, elapsed: 63))")
         }
         #expect(map("HT") == .halftime)
+        #expect(map("AWD") == .finished, "AWD is the documented technical-loss result")
         for short in ["FT", "FIN", "AET", "PEN", "WO", "AOT", "AWO"] {
-            #expect(map(short) == .finished, "\(short) is a finished result")
+            #expect(map(short) == .finished, "\(short) is a finished result (AWO: unverified alias)")
         }
-        for short in ["PSTP", "PST", "POSTP", "ANC"] {
-            #expect(map(short) == .postponed, "\(short) is postponed")
+        #expect(map("PST") == .postponed, "PST is the documented postponed code, seen in live payloads")
+        for short in ["PSTP", "POSTP", "ANC"] {
+            #expect(map(short) == .postponed, "\(short) is postponed (PSTP/ANC: unverified aliases, POSTP: our proxy)")
         }
         for short in ["ABD", "ABAN", "ABN"] {
             #expect(map(short) == .abandoned, "\(short) is abandoned")

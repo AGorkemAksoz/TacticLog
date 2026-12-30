@@ -70,9 +70,15 @@ enum APIFootballMapper {
             return .live(minute: minute, elapsed: displayElapsed)
         case "HT":
             return .halftime
-        case "FT", "FIN", "AET", "PEN", "WO", "AWO", "AOT":
+        case "FT", "FIN", "AET", "PEN", "WO", "AWO", "AOT", "AWD":
+            // AWD is the v3-documented technical loss: the match is over
+            // with a result. AWO is not a documented short; it stays as an
+            // unverified alias.
             return .finished
-        case "PSTP", "PST", "POSTP", "ANC":
+        case "PST", "PSTP", "POSTP", "ANC":
+            // PST is the v3-documented postponed code, observed in a saved
+            // 2026-12-29 fixture payload. PSTP and ANC are unverified
+            // aliases; POSTP is our own proxy's postponed label.
             return .postponed
         case "ABD", "ABAN", "ABN":
             return .abandoned
