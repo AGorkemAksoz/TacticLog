@@ -572,7 +572,7 @@ test("TTL is match-status aware", async () => {
   await h.invoke(body("fixtureDetail", { id: 123456 }));
   const liveEntry = [...h.store.entries.values()].find((e) => typeof e.value === "object" && (e.value as any).response !== undefined)!;
   const liveLogical = ((liveEntry.value as any).expiresAtMs - clock) / 1000;
-  assert.equal(liveLogical, 15, "live fixtureDetail must cache 15s");
+  assert.equal(liveLogical, 300, "live fixtureDetail caps at one upstream call per 5 min (A10)");
 
   // …finished fixtures get a day…
   h = await harness();

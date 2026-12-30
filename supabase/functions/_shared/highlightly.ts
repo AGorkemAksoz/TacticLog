@@ -230,6 +230,15 @@ export function hlEventToAF(event: HLEvent): Record<string, unknown> {
   const comments: string[] = [];
   if (event.assist) comments.push(`${event.assist} (assist)`);
   if (event.substituted) comments.push(`${event.substituted} out, ${event.player ?? "?"} in`);
+  // AF carries structured participants: goals put the assist in `assist`;
+  // substitutions put the OUT player in `assist` (IN player stays in
+  // `player`). Mirror that so a single iOS mapper reads both providers.
+  let assist: { id: number | null; name: string } | null = null;
+  if (mapped.type === "Subst" && event.substituted) {
+    assist = { id: null, name: event.substituted };
+  } else if (mapped.type === "Goal" && event.assist) {
+    assist = { id: null, name: event.assist };
+  }
   return {
     time: (() => {
       const { elapsed, extra } = parseHLTime(event.time);
@@ -239,6 +248,7 @@ export function hlEventToAF(event: HLEvent): Record<string, unknown> {
     player: event.player
       ? { id: event.playerId ?? null, name: event.player }
       : null,
+    assist,
     type: mapped.type,
     detail: mapped.detail,
     comments: comments.length > 0 ? comments.join("; ") : null,
@@ -253,27 +263,39 @@ const HL_POSITION_MAP: Record<string, string> = {
   attacker: "F",
 };
 
-function hlPlayerToAF(player: HLLineupPlayer): Record<string, unknown> {
+/** HL groups starters by formation line; AF expresses the same geometry in
+ *  `player.grid` as "row:col" (row 1 = GK line increasing outward, columns
+ *  team-left → team-right). HL lines are ordered identically, so line and
+ *  index map straight onto grid coordinates. Bench players carry no grid. */
+function hlPlayerToAF(
+  player: HLLineupPlayer,
+  grid: { row: number; col: number } | null,
+): Record<string, unknown> {
   const position = (player.position ?? "").trim().toLowerCase();
   return {
     player: {
       id: player.id ?? null,
       name: player.name ?? null,
       number: player.number ?? null,
-      position: HL_POSITION_MAP[position] ?? "M",
+      pos: HL_POSITION_MAP[position] ?? "M",
+      grid: grid === null ? null : `${grid.row}:${grid.col}`,
     },
   };
 }
 
 function hlTeamLineupToAF(side: HLTeamLineup | undefined | null): Record<string, unknown> | null {
   if (!side || side.id === undefined) return null;
-  // HL groups the starting XI by formation line; AF is a flat list.
-  const starters = (side.initialLineup ?? []).flat();
+  const starters: Record<string, unknown>[] = [];
+  (side.initialLineup ?? []).forEach((line, lineIndex) => {
+    line.forEach((player, playerIndex) => {
+      starters.push(hlPlayerToAF(player, { row: lineIndex + 1, col: playerIndex + 1 }));
+    });
+  });
   return {
     team: { id: side.id, name: side.name ?? null, logo: side.logo ?? null },
     formation: side.formation ?? null,
-    startXI: starters.map(hlPlayerToAF),
-    substitutes: (side.substitutes ?? []).map(hlPlayerToAF),
+    startXI: starters,
+    substitutes: (side.substitutes ?? []).map((player) => hlPlayerToAF(player, null)),
   };
 }
 

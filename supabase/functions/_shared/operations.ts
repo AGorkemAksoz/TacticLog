@@ -33,7 +33,9 @@ const STATUS_CODES = new Set([
 
 /** Fixture statuses that end a match (used for cache-class decisions). */
 export const FINISHED_STATUSES = new Set(["FIN", "FT", "AET", "PEN", "WO"]);
-export const LIVE_STATUSES = new Set(["1H", "2H", "LIVE", "HT", "ET", "BT"]);
+// "P" is an in-progress penalty shootout and SUSP/INT unfinished fixtures
+// that may resume — none of them may freeze a live day's cache.
+export const LIVE_STATUSES = new Set(["1H", "2H", "LIVE", "HT", "ET", "BT", "P", "SUSP", "INT"]);
 
 /** Status hints accepted from the client purely to pick a cache TTL.
  *  The value is never forwarded to the provider. */

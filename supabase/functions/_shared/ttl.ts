@@ -19,10 +19,13 @@ export const DEFAULT_TTL_SECONDS: Record<OperationName, number> = {
 };
 
 const LIVE_OVERRIDES: Partial<Record<OperationName, number>> = {
-  fixtures: 30,
-  fixtureDetail: 15,
+  // Live TTLs are floors for freshness but capped at one upstream call per
+  // five minutes: the app polls once a minute, one shared server cache means
+  // a two-hour live match costs ≤ 25 provider units — inside the free plan.
+  fixtures: 300,
+  fixtureDetail: 300,
   lineups: 900,
-  events: 15,
+  events: 300,
 };
 
 const FINISHED_OVERRIDES: Partial<Record<OperationName, number>> = {
@@ -32,25 +35,29 @@ const FINISHED_OVERRIDES: Partial<Record<OperationName, number>> = {
   events: 24 * 3600,
 };
 
-/** Classify a /fixtures (detail or list) provider payload by its status
- *  short code. Returns undefined when no status can be determined. */
+/** Classify a /fixtures (detail or list) provider payload by status short
+ *  codes. A list spans every enabled competition for the day, so ALL rows
+ *  are inspected: any live fixture keeps the day refreshing, and only an
+ *  all-finished list is finished (reading the first row alone pinned a day
+ *  with late kick-offs to the wrong TTL). Returns undefined when no status
+ *  can be determined (empty or unrecognizable payload). */
 export function classifyFixtureStatus(payload: unknown): "live" | "finished" | "scheduled" | undefined {
-  const first = firstFixture(payload);
-  const short = first?.fixture?.status?.short;
-  if (typeof short !== "string") return undefined;
-  if (LIVE_STATUSES.has(short.toUpperCase())) return "live";
-  if (FINISHED_STATUSES.has(short.toUpperCase())) return "finished";
+  const shorts = fixtureRows(payload)
+    .map((entry) => entry.fixture?.status?.short)
+    .filter((short): short is string => typeof short === "string")
+    .map((short) => short.toUpperCase());
+  if (shorts.length === 0) return undefined;
+  if (shorts.some((short) => LIVE_STATUSES.has(short))) return "live";
+  if (shorts.every((short) => FINISHED_STATUSES.has(short))) return "finished";
   return "scheduled";
 }
 
-function firstFixture(payload: unknown): { fixture?: { status?: { short?: string } } } | undefined {
-  if (Array.isArray(payload)) {
-    const entry = payload[0];
-    if (entry && typeof entry === "object" && "fixture" in entry) {
-      return entry as { fixture?: { status?: { short?: string } } };
-    }
-  }
-  return undefined;
+function fixtureRows(payload: unknown): { fixture?: { status?: { short?: string } } }[] {
+  if (!Array.isArray(payload)) return [];
+  return payload.filter(
+    (entry): entry is { fixture?: { status?: { short?: string } } } =>
+      Boolean(entry) && typeof entry === "object" && "fixture" in entry,
+  );
 }
 
 /** Effective TTL for a response.

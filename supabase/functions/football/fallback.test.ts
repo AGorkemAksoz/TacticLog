@@ -279,15 +279,48 @@ test("captured HL events normalize with stoppage time and team refs", () => {
   assert.match(String(subst.comments), /Out out, In in/);
 });
 
+test("HL events carry AF-structured assist and substitution direction", () => {
+  // API-Football puts the goal assist in `assist`, and for substitutions
+  // carries the IN player in `player` and the OUT player in `assist`.
+  // HL-normalized events must land in the same fields so one iOS mapper
+  // reads both providers.
+  const goal = hlEventToAF({ time: "12", type: "Goal", player: "Saka", assist: "Ødegaard" }) as any;
+  assert.deepEqual(goal.assist, { id: null, name: "Ødegaard" });
+  const sub = hlEventToAF({ time: "60", type: "Substitution", player: "In", substituted: "Out" }) as any;
+  assert.equal(sub.player.name, "In", "incoming player stays in player");
+  assert.equal(sub.assist.name, "Out", "outgoing player travels in assist, matching AF");
+  const card = hlEventToAF({ time: "77", type: "Yellow Card", player: "Rice" }) as any;
+  assert.equal(card.assist, null, "cards carry no assist reference");
+});
+
 test("captured HL lineups flatten into AF startXI/substitutes", () => {
   const af = hlLineupsToAF(captured.hl_lineups);
   assert.equal(af.length, 2);
-  const home = af[0] as { team: { id: number }; formation: string; startXI: { player: { position: string } }[]; substitutes: unknown[] };
+  const home = af[0] as { team: { id: number }; formation: string; startXI: { player: { pos: string } }[]; substitutes: unknown[] };
   assert.equal(home.formation, "4-2-3-1");
   assert.equal(home.startXI.length >= 11, true); // grouped lines flattened
-  const positions = new Set(home.startXI.map((p) => p.player.position));
+  const positions = new Set(home.startXI.map((p) => p.player.pos));
   for (const position of positions) assert.equal("GDMF".includes(position), true, `unexpected position ${position}`);
   assert.equal(Array.isArray(home.substitutes), true);
+});
+
+test("captured HL lineup lines survive as AF pos + grid coordinates", () => {
+  // AF grid grammar: "row:col" with row 1 = the GK line increasing outward
+  // and columns ordered team-left → team-right. HL groups initialLineup the
+  // same way (line 0 = GK), so lines map to grid coordinates directly.
+  const af = hlLineupsToAF(captured.hl_lineups);
+  const home = af[0] as {
+    startXI: { player: { id: number; pos?: string; position?: string; grid?: string | null } }[];
+    substitutes: { player: { grid?: string | null } }[];
+  };
+  const gk = home.startXI.find((p) => p.player.pos === "G");
+  assert.ok(gk, "starters carry AF-style pos");
+  assert.equal(gk!.player.grid, "1:1");
+  const defLine = home.startXI.filter((p) => String(p.player.grid ?? "").startsWith("2:")).map((p) => p.player.grid);
+  assert.deepEqual(defLine, ["2:1", "2:2", "2:3", "2:4"], "line order becomes left→right columns");
+  const forward = home.startXI.find((p) => p.player.name === "V. Gyökeres");
+  assert.equal(forward?.player.grid, "5:1");
+  assert.equal(home.substitutes.every((p) => p.player.grid == null), true, "bench carries no grid");
 });
 
 // ---------------------------------------------------------------------------
