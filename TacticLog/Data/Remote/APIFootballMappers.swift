@@ -62,7 +62,9 @@ enum APIFootballMapper {
         let extra = status?.extra
 
         switch short {
-        case "1H", "2H", "LIVE", "ET", "BT", "INT":
+        case "1H", "2H", "LIVE", "ET", "BT", "INT", "SUSP", "P":
+            // "P" is a penalty shootout in progress; SUSP/INT fixtures are
+            // unfinished and can resume with their scores intact.
             let minute = elapsed
             let displayElapsed = elapsed.map { $0 + (extra ?? 0) }
             return .live(minute: minute, elapsed: displayElapsed)
@@ -70,11 +72,13 @@ enum APIFootballMapper {
             return .halftime
         case "FT", "FIN", "AET", "PEN", "WO", "AOT":
             return .finished
-        case "PST", "POSTP", "ABD", "ANC":
+        case "PST", "POSTP", "ANC":
             return .postponed
-        case "CANC", "ABN":
+        case "ABD", "ABAN", "ABN":
+            return .abandoned
+        case "CANC":
             return .cancelled
-        default: // NS, NST, TBD, P, SUSP and unknown codes
+        default: // NS, NST, TBD and unknown codes
             return .scheduled
         }
     }
@@ -141,10 +145,20 @@ enum APIFootballMapper {
             code: teamCode(from: dto.team?.name),
             logoURL: url(dto.team?.logo)
         )
-        let formation = dto.formation.flatMap { FormationTemplate(rawValue: $0)?.formation }
+        // Providers label formations freely ("3-1-4-2" …); Formation parses
+        // any line-count label, so nothing depends on the board's template
+        // list being exhaustive.
+        let formation = dto.formation.flatMap { Formation(label: $0) }
         let starters = (dto.startXI ?? []).compactMap { mapPlayer($0.player) }
+        let bench = (dto.substitutes ?? []).compactMap { mapPlayer($0.player) }
         // Confirmed lineups exist only when eleven players are listed.
-        return TeamLineup(team: team, formation: formation, players: starters, isConfirmed: starters.count >= 11)
+        return TeamLineup(
+            team: team,
+            formation: formation,
+            players: starters,
+            substitutes: bench,
+            isConfirmed: starters.count >= 11
+        )
     }
 
     static func mapPlayer(_ ref: APIFootballLineupDTO.PlayerEntry.PlayerRef?) -> Player? {
@@ -153,7 +167,8 @@ enum APIFootballMapper {
             id: id,
             name: name,
             shirtNumber: ref?.number,
-            position: mapPosition(ref?.position)
+            position: mapPosition(ref?.pos ?? ref?.position),
+            grid: GridPosition(parsing: ref?.grid)
         )
     }
 
@@ -188,8 +203,7 @@ enum APIFootballMapper {
         awayTeamID: Int
     ) -> [MatchEvent] {
         return dtos.enumerated().compactMap { index, dto in
-            let elapsed = dto.time?.elapsed
-            let minute = elapsed.map { $0 + (dto.time?.extra ?? 0) }
+            let type = mapEventType(type: dto.type, detail: dto.detail)
             let side: TeamSide?
             switch dto.team?.id {
             case homeTeamID: side = .home
@@ -198,21 +212,28 @@ enum APIFootballMapper {
             }
             return MatchEvent(
                 id: index,
-                minute: minute,
-                type: mapEventType(type: dto.type, detail: dto.detail),
+                minute: dto.time?.elapsed,
+                addedTime: dto.time?.extra,
+                type: type,
                 teamSide: side,
                 primaryPlayerName: dto.player?.name,
+                outOrAssistPlayerName: dto.assist?.name,
                 detail: dto.detail ?? dto.comments
             )
         }
     }
 
     /// Provider event `type` is one of Goal/Card/Subst/Var with a `detail`
-    /// discriminator; unknown combinations degrade to `.other`.
+    /// discriminator; unknown combinations degrade to `.other`. Goal details
+    /// distinguish penalty, own-goal and missed-penalty variants — a missed
+    /// penalty must never be counted or rendered as a goal.
     static func mapEventType(type: String?, detail: String?) -> MatchEvent.EventType {
         let detail = detail ?? ""
         switch type?.lowercased() {
         case "goal":
+            if detail.localizedCaseInsensitiveContains("own") { return .ownGoal }
+            if detail.localizedCaseInsensitiveContains("miss") { return .missedPenalty }
+            if detail.localizedCaseInsensitiveContains("penalty") { return .penalty }
             return .goal
         case "card":
             if detail.localizedCaseInsensitiveContains("red") { return .cardRed }

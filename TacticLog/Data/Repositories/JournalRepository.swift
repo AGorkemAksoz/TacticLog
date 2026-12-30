@@ -32,6 +32,11 @@ protocol JournalRepository: Sendable {
     @discardableResult
     func startAnalysis(for match: FootballMatch) async throws -> MatchJournal
 
+    /// Updates the denormalized match info (status, score, venue) stored on an
+    /// existing journal row so My Journal reflects the latest provider data.
+    /// Creates the journal when the fixture has none yet.
+    func refreshSnapshot(for match: FootballMatch) async throws -> MatchJournal
+
     func addNote(_ note: MatchNote) async throws
     func addSnapshot(_ snapshot: TacticalSnapshot) async throws
 

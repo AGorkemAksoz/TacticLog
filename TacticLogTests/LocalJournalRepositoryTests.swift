@@ -143,4 +143,44 @@ struct LocalJournalRepositoryTests {
         let reloaded = try await repository.journal(forFixtureId: 900_001)
         #expect(reloaded?.currentPhase == .firstHalf)
     }
+
+    @Test("Journal snapshots capture provider status, score and venue; refresh keeps them current")
+    func snapshotInfoTracksProviderData() async throws {
+        let repository = try makeRepository()
+        _ = try await repository.startAnalysis(for: makeMatch()) // live 64', 1-1
+        var info = try #require(try await repository.allEntries().first?.matchInfo)
+        #expect(info.statusRaw == "live")
+        #expect(info.homeScore == 1 && info.awayScore == 1)
+        #expect(info.competitionID == 39)
+
+        // Full time arrives while the user is on the match screen; the
+        // journal row must be able to show the final result later offline.
+        let finished = FootballMatch(
+            providerFixtureId: 900_001,
+            provider: .apiFootball,
+            homeTeam: Team(id: 1, name: "Arsenal", code: "ARS"),
+            awayTeam: Team(id: 2, name: "Man City", code: "MCI"),
+            competition: MockFootballData.premierLeague,
+            kickoffDate: .now,
+            status: .finished,
+            score: MatchScore(home: 2, away: 1),
+            venue: "Emirates Stadium"
+        )
+        try await repository.refreshSnapshot(for: finished)
+        info = try #require(try await repository.allEntries().first?.matchInfo)
+        #expect(info.statusRaw == "finished")
+        #expect(info.homeScore == 2 && info.awayScore == 1)
+        #expect(info.venue == "Emirates Stadium")
+    }
+
+    @Test("Snapshot rows written before enrichment still decode")
+    func legacySnapshotInfoDecodes() throws {
+        let legacy = Data(
+            #"{"fixtureId":1,"homeTeamName":"A","homeTeamCode":"AAA","awayTeamName":"B","awayTeamCode":"BBB","competitionName":"PL","kickoffDate":"2026-12-20T19:00:00Z"}"#
+                .utf8
+        )
+        let info = try JSONDecoder.tacticLog.decode(MatchSnapshotInfo.self, from: legacy)
+        #expect(info.fixtureId == 1)
+        #expect(info.statusRaw == nil && info.homeScore == nil && info.venue == nil)
+    }
 }

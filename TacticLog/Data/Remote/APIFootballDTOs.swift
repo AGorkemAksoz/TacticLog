@@ -106,10 +106,16 @@ struct APIFootballLineupDTO: Decodable {
         let logo: String?
     }
     struct PlayerEntry: Decodable {
+        /// Wire shapes seen in the wild: API-Football sends `pos` + `grid`
+        /// (grid null on the bench); the Edge Function's HL-normalized rows —
+        /// and every pre-M3 cache entry — use `position` with no grid. Both
+        /// decode here so old cached payloads keep working.
         struct PlayerRef: Decodable {
             let id: Int?
             let name: String?
             let position: String?
+            let pos: String?
+            let grid: String?
             let number: Int?
         }
         let player: PlayerRef?
@@ -136,10 +142,17 @@ struct APIFootballEventDTO: Decodable {
         let name: String?
         let type: String?
     }
+    /// Goals: the assisting player. Substitutions: the player leaving the
+    /// pitch (API-Football reuses this field instead of a dedicated one).
+    struct AssistRef: Decodable {
+        let id: Int?
+        let name: String?
+    }
 
     let time: Time?
     let team: TeamRef?
     let player: PlayerRef?
+    let assist: AssistRef?
     let type: String?
     let detail: String?
     let comments: String?

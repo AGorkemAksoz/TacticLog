@@ -147,6 +147,26 @@ struct RemoteFixtureMappingTests {
         #expect(APIFootballMapper.mapStatus(nil) == .scheduled)
     }
 
+    @Test("Shootout, suspension and interruption are live; abandonment is its own state")
+    func statusFamilies() {
+        func status(_ short: String, elapsed: Int? = nil) -> MatchStatus {
+            APIFootballMapper.mapStatus(
+                .init(short: .some(short), long: nil, elapsed: elapsed, extra: nil)
+            )
+        }
+        // "P" is an in-progress penalty shootout, not a pre-match state.
+        #expect(status("P", elapsed: 120).isLive, "penalty shootout keeps the match live")
+        // SUSP/INT fixtures are unfinished and may resume with scores kept.
+        #expect(status("SUSP", elapsed: 60).isLive)
+        #expect(status("INT", elapsed: 30).isLive)
+        // Abandoned ≠ postponed: the game started and will not be replayed.
+        #expect(status("ABD") == .abandoned)
+        #expect(status("ABAN") == .abandoned)
+        // "PEN" as a FINAL status (match decided on penalties) is finished.
+        #expect(status("PEN", elapsed: 120) == .finished)
+        #expect(status("AOT") == .finished, "match decided in extra time")
+    }
+
     @Test("Finished fixtures prefer fulltime score; malformed dates drop the fixture")
     func scoresAndDates() {
         let detail = APIFootballMapper.mapFixtures(Data(detailJSON().utf8))
@@ -170,9 +190,52 @@ struct RemoteFixtureMappingTests {
                                         primaryPlayerName: "Salah", detail: "Normal Goal"))
         #expect(events[1].type == .cardYellow)
         #expect(events[1].teamSide == .away)
-        #expect(events[2].minute == 94, "90+4 folds extra time into the minute")
+        #expect(events[2].minute == 90, "elapsed stays the base minute")
+        #expect(events[2].addedTime == 4, "stoppage is kept separate and rendered 90+4")
+        #expect(events[2].minuteLabel == "90+4")
         #expect(events[3].type == .other, "unknown provider event type stays visible as other")
         #expect(events[3].teamSide == .away)
+    }
+
+    @Test("AF-native event fields map: stoppage, assists, penalty kinds, substitution in/out")
+    func afNativeEvents() {
+        // Exact fields from the captured live fixture 1557546 detail: goals
+        // carry `assist`; substitutions put the IN player in `player` and the
+        // OUT player in `assist`; `detail` distinguishes penalty and own-goal
+        // variants. Stoppage arrives as time.extra on 90+ events.
+        let json = """
+        [
+          { "time": {"elapsed": 90, "extra": 3}, "team": {"id": 47}, "type": "Goal", "detail": "Penalty",
+            "player": {"id": 1, "name": "Kane"}, "assist": {"id": null, "name": null} },
+          { "time": {"elapsed": 4, "extra": null}, "team": {"id": 47}, "type": "Goal", "detail": "Normal Goal",
+            "player": {"id": 2, "name": "Marmoush"}, "assist": {"id": 3, "name": "Tel"} },
+          { "time": {"elapsed": 33, "extra": null}, "team": {"id": 47}, "type": "Goal", "detail": "Own Goal",
+            "player": {"id": 4, "name": "Van Dijk"}, "assist": null },
+          { "time": {"elapsed": 55, "extra": null}, "team": {"id": 47}, "type": "Goal", "detail": "Missed Penalty",
+            "player": {"id": 5, "name": "Haaland"}, "assist": null },
+          { "time": {"elapsed": 45, "extra": null}, "team": {"id": 47}, "type": "subst", "detail": "Substitution 1",
+            "player": {"id": 6, "name": "Richarlison"}, "assist": {"id": 7, "name": "Bentancur"} }
+        ]
+        """
+        let events = APIFootballMapper.mapEvents(Data(json.utf8), homeTeamID: 47, awayTeamID: 51)
+        #expect(events.count == 5)
+        #expect(events[0].minute == 90 && events[0].addedTime == 3)
+        #expect(events[0].type == .penalty)
+        #expect(events[1].assistName == "Tel")
+        #expect(events[2].type == .ownGoal)
+        #expect(events[3].type == .missedPenalty, "a missed penalty must never render as a goal")
+        #expect(events[4].type == .substitution)
+        #expect(events[4].primaryPlayerName == "Richarlison", "AF puts the incoming player in `player`")
+        #expect(events[4].outPlayerName == "Bentancur", "AF puts the outgoing player in `assist` on substitutions")
+    }
+
+    @Test("HL-normalized penalty and own-goal details map to the same kinds")
+    func hlNormalizedGoalDetails() {
+        #expect(APIFootballMapper.mapEventType(type: "Goal", detail: "Regular Goal") == .goal)
+        #expect(APIFootballMapper.mapEventType(type: "Goal", detail: "Normal Goal") == .goal)
+        #expect(APIFootballMapper.mapEventType(type: "Goal", detail: "Penalty") == .penalty)
+        #expect(APIFootballMapper.mapEventType(type: "Goal", detail: "Penalty Missed") == .missedPenalty)
+        #expect(APIFootballMapper.mapEventType(type: "Goal", detail: "Own Goal") == .ownGoal)
     }
 
     @Test("Red cards and VAR map by detail discriminator")
@@ -195,8 +258,56 @@ struct RemoteFixtureMappingTests {
         #expect(lineups.home.players[0].position == .goalkeeper)
         #expect(lineups.home.players[1].shirtNumber == 4)
         #expect(lineups.home.players[2].position == .midfielder, "blank positions default to midfielder")
-        #expect(lineups.away.formation == nil, "unlisted formation strings stay nil")
+        #expect(lineups.away.formation?.rawLabel == "3-1-4-2")
+        #expect(lineups.away.formation?.lines == [3, 1, 4, 2], "templates outside the board presets still parse")
         #expect(!lineups.home.isConfirmed, "fewer than eleven players is not a confirmed lineup")
+        #expect(lineups.home.substitutes.map(\.name) == ["Sub"], "bench players are carried, not dropped")
+    }
+
+    @Test("Real API-Football payloads use pos + grid inside the player object")
+    func afNativeLineupShape() throws {
+        // Exact shape captured from the live API-Football fixture 1557546
+        // detail response: `pos`/`grid` instead of `position`, grid null on
+        // the bench. The old HL-normalized `position` key must keep working.
+        let json = """
+        [{ "team": { "id": 47, "name": "Tottenham" }, "formation": "4-2-3-1",
+           "startXI": [
+             { "player": { "id": 265826, "pos": "G", "grid": "1:1", "name": "A. Kinský", "number": 31 } },
+             { "player": { "id": 67972, "pos": "M", "grid": "3:2", "name": "C. Gallagher", "number": 8 } }
+           ],
+           "substitutes": [
+             { "player": { "id": 465310, "pos": "M", "grid": null, "name": "L. Williams-Barnett", "number": 68 } }
+           ] },
+          { "team": { "id": 51, "name": "Brighton" }, "formation": "4-2-3-1",
+           "startXI": [ { "player": { "id": 129058, "pos": "G", "grid": "1:1", "name": "B. Verbruggen", "number": 1 } } ],
+           "substitutes": [] }]
+        """
+        let lineups = try #require(
+            APIFootballMapper.mapLineups(Data(json.utf8), homeTeamID: 47, awayTeamID: 51)
+        )
+        #expect(lineups.home.players[0].position == .goalkeeper, "'pos' must feed position")
+        #expect(lineups.home.players[0].grid == GridPosition(row: 1, col: 1))
+        #expect(lineups.home.players[1].position == .midfielder)
+        #expect(lineups.home.players[1].grid == GridPosition(row: 3, col: 2))
+        #expect(lineups.home.substitutes.count == 1)
+        #expect(lineups.home.substitutes[0].grid == nil, "bench entries carry no grid")
+    }
+
+    @Test("Malformed grid strings degrade to no position, not a dropped player")
+    func malformedGrid() throws {
+        let json = """
+        [{ "team": { "id": 1, "name": "Home" }, "formation": "4-4-2",
+           "startXI": [
+             { "player": { "id": 1, "pos": "D", "grid": "abc", "name": "Bad" } },
+             { "player": { "id": 2, "pos": "D", "grid": "9", "name": "Partial" } },
+             { "player": { "id": 3, "pos": "D", "grid": "1:x", "name": "NonNumeric" } }
+           ], "substitutes": [] },
+          { "team": { "id": 2, "name": "Away" }, "formation": "4-4-2",
+           "startXI": [], "substitutes": [] }]
+        """
+        let lineups = try #require(APIFootballMapper.mapLineups(Data(json.utf8), homeTeamID: 1, awayTeamID: 2))
+        #expect(lineups.home.players.count == 3)
+        #expect(lineups.home.players.allSatisfy { $0.grid == nil })
     }
 
     @Test("Missing lineups payload is absent data, not an error")

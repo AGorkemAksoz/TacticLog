@@ -192,6 +192,8 @@ final class SnapshotRecord {
 }
 
 /// Denormalized provider-match info stored with a journal entry.
+/// The optional trailing fields were added when My Journal grew a real
+/// result display; rows written before them still decode (all nil).
 struct MatchSnapshotInfo: Codable, Hashable {
     let fixtureId: Int
     let homeTeamName: String
@@ -203,6 +205,71 @@ struct MatchSnapshotInfo: Codable, Hashable {
     /// Provider that served the snapshot; nil on entries written before
     /// the Highlightly fallback existed (they are all API-Football).
     var provider: MatchDataProviderID?
+    /// Match state captured from the provider (`MatchStatus.snapshotRawValue`).
+    var statusRaw: String?
+    /// Current or final score; nil while unknown (pre-match or old rows).
+    var homeScore: Int?
+    var awayScore: Int?
+    var venue: String?
+    /// Provider league id (the domain `Competition.id`).
+    var competitionID: Int?
+
+    /// Score label for journal cards: "2 - 1" once known, "– –" otherwise.
+    var scoreDisplay: String {
+        guard let homeScore, let awayScore else { return "– –" }
+        return "\(homeScore) - \(awayScore)"
+    }
+
+    init(
+        fixtureId: Int,
+        homeTeamName: String,
+        homeTeamCode: String,
+        awayTeamName: String,
+        awayTeamCode: String,
+        competitionName: String,
+        kickoffDate: Date,
+        provider: MatchDataProviderID? = nil,
+        statusRaw: String? = nil,
+        homeScore: Int? = nil,
+        awayScore: Int? = nil,
+        venue: String? = nil,
+        competitionID: Int? = nil
+    ) {
+        self.fixtureId = fixtureId
+        self.homeTeamName = homeTeamName
+        self.homeTeamCode = homeTeamCode
+        self.awayTeamName = awayTeamName
+        self.awayTeamCode = awayTeamCode
+        self.competitionName = competitionName
+        self.kickoffDate = kickoffDate
+        self.provider = provider
+        self.statusRaw = statusRaw
+        self.homeScore = homeScore
+        self.awayScore = awayScore
+        self.venue = venue
+        self.competitionID = competitionID
+    }
+
+    /// Captures everything My Journal needs to render this fixture without
+    /// provider access, including current state so later refreshes can
+    /// update the stored row.
+    init(match: FootballMatch) {
+        self.init(
+            fixtureId: match.providerFixtureId,
+            homeTeamName: match.homeTeam.name,
+            homeTeamCode: match.homeTeam.code,
+            awayTeamName: match.awayTeam.name,
+            awayTeamCode: match.awayTeam.code,
+            competitionName: match.competition.name,
+            kickoffDate: match.kickoffDate,
+            provider: match.provider,
+            statusRaw: match.status.snapshotRawValue,
+            homeScore: match.score?.home,
+            awayScore: match.score?.away,
+            venue: match.venue,
+            competitionID: match.competition.id
+        )
+    }
 }
 
 // MARK: - Reviews

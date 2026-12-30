@@ -25,6 +25,16 @@ enum TimelineItem: Identifiable, Hashable {
         }
     }
 
+    /// Stoppage minutes (90+3 → 3). Providers send them separately from the
+    /// regulation minute and the timeline must order by both.
+    var addedTime: Int? {
+        switch self {
+        case .matchEvent(let event): event.addedTime
+        case .observation(let note): note.addedTime
+        case .snapshot: nil
+        }
+    }
+
     var createdAt: Date {
         switch self {
         case .matchEvent(let event):
@@ -38,10 +48,11 @@ enum TimelineItem: Identifiable, Hashable {
 }
 
 /// Ordering rules for the unified timeline.
-/// Primary sort: minute ascending. Items without a minute (e.g. pre-match
-/// observations) are grouped at the top. Ties inside the same minute break
-/// on a fixed kind priority (event → snapshot → observation) so concurrent
-/// entries stay stable, then on creation date.
+/// Primary sort: minute ascending, then stoppage minutes ("90'" before
+/// "90+3'"). Items without a minute (e.g. pre-match observations) are
+/// grouped at the top. Ties inside the same instant break on a fixed kind
+/// priority (event → snapshot → observation) so concurrent entries stay
+/// stable, then on creation date.
 enum TimelineSorter {
     enum Direction {
         case ascending
@@ -53,6 +64,9 @@ enum TimelineSorter {
             switch (lhs.minute, rhs.minute) {
             case (let l?, let r?):
                 if l != r { return l < r }
+                let lAdded = lhs.addedTime ?? 0
+                let rAdded = rhs.addedTime ?? 0
+                if lAdded != rAdded { return lAdded < rAdded }
             case (nil, .some):
                 return true
             case (.some, nil):

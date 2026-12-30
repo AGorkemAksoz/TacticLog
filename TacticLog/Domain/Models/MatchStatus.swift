@@ -10,6 +10,9 @@ enum MatchStatus: Hashable {
     case finished
     case postponed
     case cancelled
+    /// Started but called off for good (weather, pitch, incidents) — the
+    /// result stands and the fixture will not be replayed.
+    case abandoned
 
     var isLive: Bool {
         switch self {
@@ -32,6 +35,20 @@ enum MatchStatus: Hashable {
         case .halftime: return "45+'"
         case .finished: return "FT"
         default: return nil
+        }
+    }
+
+    /// Stable textual form stored with journal snapshots (`MatchSnapshotInfo`)
+    /// so My Journal can show match state without a provider round-trip.
+    var snapshotRawValue: String {
+        switch self {
+        case .scheduled: "scheduled"
+        case .live: "live"
+        case .halftime: "halftime"
+        case .finished: "finished"
+        case .postponed: "postponed"
+        case .cancelled: "cancelled"
+        case .abandoned: "abandoned"
         }
     }
 }

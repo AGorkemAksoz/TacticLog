@@ -57,12 +57,20 @@ struct TeamLineup: Hashable {
     let team: Team
     let formation: Formation?
     let players: [Player]
+    let substitutes: [Player]
     let isConfirmed: Bool
 
-    init(team: Team, formation: Formation?, players: [Player], isConfirmed: Bool = false) {
+    init(
+        team: Team,
+        formation: Formation?,
+        players: [Player],
+        substitutes: [Player] = [],
+        isConfirmed: Bool = false
+    ) {
         self.team = team
         self.formation = formation
         self.players = players
+        self.substitutes = substitutes
         self.isConfirmed = isConfirmed
     }
 
@@ -75,14 +83,25 @@ struct TeamLineup: Hashable {
 /// Rendered in the Timeline as official data, distinct from observations.
 struct MatchEvent: Identifiable, Hashable {
     let id: Int
+    /// Regulation minute (45, 90 …).
     let minute: Int?
+    /// Stoppage minutes so 90+3 is rendered and ordered as such, never
+    /// summed into 93.
+    let addedTime: Int?
     let type: EventType
     let teamSide: TeamSide?
+    /// Scorer / carded player; for substitutions the INCOMING player
+    /// (API-Football convention, mirrored by the proxy for Highlightly).
     let primaryPlayerName: String?
+    /// Goal assist; for substitutions the OUTGOING player.
+    let outOrAssistPlayerName: String?
     let detail: String?
 
     enum EventType: String, Hashable {
         case goal
+        case penalty
+        case ownGoal = "own_goal"
+        case missedPenalty = "missed_penalty"
         case cardYellow = "yellow_card"
         case cardRed = "red_card"
         case substitution
@@ -90,5 +109,45 @@ struct MatchEvent: Identifiable, Hashable {
         case periodStart = "period_start"
         case periodEnd = "period_end"
         case other
+    }
+
+    init(
+        id: Int,
+        minute: Int?,
+        addedTime: Int? = nil,
+        type: EventType,
+        teamSide: TeamSide?,
+        primaryPlayerName: String?,
+        outOrAssistPlayerName: String? = nil,
+        detail: String?
+    ) {
+        self.id = id
+        self.minute = minute
+        self.addedTime = addedTime
+        self.type = type
+        self.teamSide = teamSide
+        self.primaryPlayerName = primaryPlayerName
+        self.outOrAssistPlayerName = outOrAssistPlayerName
+        self.detail = detail
+    }
+
+    /// Goal assist; nil unless the event is a goal.
+    var assistName: String? {
+        switch type {
+        case .goal, .penalty, .ownGoal, .missedPenalty: outOrAssistPlayerName
+        default: nil
+        }
+    }
+
+    /// Player leaving the pitch; nil unless the event is a substitution.
+    var outPlayerName: String? {
+        type == .substitution ? outOrAssistPlayerName : nil
+    }
+
+    /// Clock label for rows and timeline items: "23" or "90+4".
+    var minuteLabel: String? {
+        guard let minute else { return nil }
+        if let addedTime { return "\(minute)+\(addedTime)" }
+        return "\(minute)"
     }
 }

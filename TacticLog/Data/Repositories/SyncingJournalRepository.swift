@@ -121,6 +121,14 @@ final class SyncingJournalRepository: JournalRepository {
         scheduleSync()
     }
 
+    @discardableResult
+    func refreshSnapshot(for match: FootballMatch) async throws -> MatchJournal {
+        adoptActiveIdentity()
+        let journal = try await local.refreshSnapshot(for: match)
+        scheduleSync()
+        return journal
+    }
+
     func markCompleted(journalId: UUID) async throws {
         adoptActiveIdentity()
         try await local.markCompleted(journalId: journalId)

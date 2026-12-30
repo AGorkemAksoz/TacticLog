@@ -57,16 +57,7 @@ final class LocalJournalRepository: JournalRepository {
 
         let now = Date()
         let journalID = UUID()
-        let snapshotInfo = MatchSnapshotInfo(
-            fixtureId: match.providerFixtureId,
-            homeTeamName: match.homeTeam.name,
-            homeTeamCode: match.homeTeam.code,
-            awayTeamName: match.awayTeam.name,
-            awayTeamCode: match.awayTeam.code,
-            competitionName: match.competition.name,
-            kickoffDate: match.kickoffDate,
-            provider: match.provider
-        )
+        let snapshotInfo = MatchSnapshotInfo(match: match)
         let data: Data
         do {
             data = try JSONEncoder.tacticLog.encode(snapshotInfo)
@@ -160,6 +151,29 @@ final class LocalJournalRepository: JournalRepository {
         journal.currentPhaseRaw = phase.rawValue
         journal.markLocalEdit()
         try context.save()
+    }
+
+    func refreshSnapshot(for match: FootballMatch) async throws -> MatchJournal {
+        let context = container.mainContext
+        guard let record = try fetchJournalRecords().first(where: {
+            $0.fixtureId == match.providerFixtureId && $0.providerRaw == match.provider.rawValue
+        }) else {
+            // No journal yet: creating one stores the same enriched snapshot.
+            return try await startAnalysis(for: match)
+        }
+        let info = MatchSnapshotInfo(match: match)
+        let data: Data
+        do {
+            data = try JSONEncoder.tacticLog.encode(info)
+        } catch {
+            throw JournalRepositoryError.encodingFailed
+        }
+        if record.matchSnapshotData != data {
+            record.matchSnapshotData = data
+            record.markLocalEdit()
+            try context.save()
+        }
+        return try Self.domainJournal(from: record)
     }
 
     func markCompleted(journalId: UUID) async throws {

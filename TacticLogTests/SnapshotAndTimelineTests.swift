@@ -46,8 +46,34 @@ struct TimelineSorterTests {
         MatchNote(journalId: journal().id, minute: minute, category: .general, content: content)
     }
 
-    private func event(id: Int, minute: Int?) -> MatchEvent {
+    private func event(id: Int, minute: Int?, addedTime: Int? = nil) -> MatchEvent {
         MatchEvent(id: id, minute: minute, type: .goal, teamSide: .home, primaryPlayerName: nil, detail: nil)
+    }
+
+    @Test("Stoppage items sort after the base minute, by stoppage minutes")
+    func stoppageOrdering() {
+        // A 90+3 goal must never sort before a 90' card: the two arrive as
+        // (90, nil) and (90, 3), so the sorter compares (minute, addedTime).
+        let items: [TimelineItem] = [
+            .matchEvent(MatchEvent(id: 1, minute: 90, addedTime: 3, type: .goal, teamSide: .home,
+                                   primaryPlayerName: nil, detail: nil)),
+            .matchEvent(MatchEvent(id: 2, minute: 90, type: .cardYellow, teamSide: .away,
+                                   primaryPlayerName: nil, detail: nil)),
+            .matchEvent(MatchEvent(id: 3, minute: 88, type: .goal, teamSide: .home,
+                                   primaryPlayerName: nil, detail: nil)),
+            .observation(MatchNote(journalId: journal().id, minute: 90, addedTime: 1,
+                                   category: .general, content: "n")),
+        ]
+        let sorted = TimelineSorter.sorted(items)
+        #expect(sorted.map(\.minute) == [88, 90, 90, 90])
+        #expect(sorted.map(\.addedTime) == [nil, nil, 1, 3],
+                "within 90 the order is 90', 90+1, 90+3")
+        switch (sorted[1], sorted[2], sorted[3]) {
+        case (.matchEvent(let base), .observation, .matchEvent(let stoppage)):
+            #expect(base.addedTime == nil && stoppage.addedTime == 3)
+        default:
+            Issue.record("Unexpected stoppage-time ordering")
+        }
     }
 
     @Test("Items sort by minute ascending")
