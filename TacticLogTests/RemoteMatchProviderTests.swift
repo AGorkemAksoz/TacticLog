@@ -107,6 +107,41 @@ private func providerDate(_ text: String) -> String {
 // MARK: - Fixture mapping
 
 struct RemoteFixtureMappingTests {
+    @Test("Every provider status short lands on a real MatchStatus")
+    func everyStatusShortMaps() {
+        // An unmapped short silently becomes .scheduled: an postponed or
+        // abandoned game would show as upcoming and invite the user to a
+        // match that never kicks off. Every short either provider can put
+        // on a fixture must map, including API-Football's real "PSTP"
+        // spelling and the proxy's ABD/CANC variants.
+        func map(_ short: String, elapsed: Int? = nil, extra: Int? = nil) -> MatchStatus {
+            APIFootballMapper.mapStatus(
+                .init(short: short, long: nil, elapsed: elapsed, extra: extra))
+        }
+        let live: [String] = ["1H", "2H", "LIVE", "ET", "BT", "INT", "SUSP", "P"]
+        for short in live {
+            if case .live = map(short, elapsed: 63) { continue }
+            Issue.record("\(short) must classify as live, got \(map(short, elapsed: 63))")
+        }
+        #expect(map("HT") == .halftime)
+        for short in ["FT", "FIN", "AET", "PEN", "WO", "AOT", "AWO"] {
+            #expect(map(short) == .finished, "\(short) is a finished result")
+        }
+        for short in ["PSTP", "PST", "POSTP", "ANC"] {
+            #expect(map(short) == .postponed, "\(short) is postponed")
+        }
+        for short in ["ABD", "ABAN", "ABN"] {
+            #expect(map(short) == .abandoned, "\(short) is abandoned")
+        }
+        #expect(map("CANC") == .cancelled)
+        // Pre-match and unknown codes keep the scheduled fallback.
+        for short in ["NS", "NST", "TBD", "MYSTERY"] {
+            #expect(map(short) == .scheduled)
+        }
+        // Stoppage time folds into the display minute, never the sort key.
+        #expect(map("2H", elapsed: 90, extra: 3) == .live(minute: 90, elapsed: 93))
+    }
+
     @Test("Fixture list maps to domain matches with status, score and venue")
     func fixtureList() throws {
         let matches = APIFootballMapper.mapFixtures(Data(fixtureListJSON.utf8))

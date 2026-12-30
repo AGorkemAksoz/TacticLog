@@ -70,9 +70,9 @@ enum APIFootballMapper {
             return .live(minute: minute, elapsed: displayElapsed)
         case "HT":
             return .halftime
-        case "FT", "FIN", "AET", "PEN", "WO", "AOT":
+        case "FT", "FIN", "AET", "PEN", "WO", "AWO", "AOT":
             return .finished
-        case "PST", "POSTP", "ANC":
+        case "PSTP", "PST", "POSTP", "ANC":
             return .postponed
         case "ABD", "ABAN", "ABN":
             return .abandoned
