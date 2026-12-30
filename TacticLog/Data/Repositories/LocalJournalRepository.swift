@@ -168,7 +168,15 @@ final class LocalJournalRepository: JournalRepository {
         } catch {
             throw JournalRepositoryError.encodingFailed
         }
-        if record.matchSnapshotData != data {
+        // Compare decoded values, not encoded bytes: the same logical
+        // snapshot can serialize to different Data (key order, formatting,
+        // rows written before fields existed), and rewriting those bytes
+        // would re-dirty an unchanged row and push a pointless sync update
+        // after every live poll.
+        let unchanged = (try? JSONDecoder.tacticLog.decode(
+            MatchSnapshotInfo.self, from: record.matchSnapshotData))
+            == (try? JSONDecoder.tacticLog.decode(MatchSnapshotInfo.self, from: data))
+        if !unchanged {
             record.matchSnapshotData = data
             record.markLocalEdit()
             try context.save()
