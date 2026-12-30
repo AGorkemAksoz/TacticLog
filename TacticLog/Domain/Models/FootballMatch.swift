@@ -90,10 +90,13 @@ struct MatchEvent: Identifiable, Hashable {
     let addedTime: Int?
     let type: EventType
     let teamSide: TeamSide?
-    /// Scorer / carded player; for substitutions the INCOMING player
-    /// (API-Football convention, mirrored by the proxy for Highlightly).
+    /// Scorer / carded player; for substitutions the OUTGOING player — the
+    /// starter leaving the pitch. Both providers deliver substitutions this
+    /// way: API-Football puts the starter in `player`, Highlightly mirrors
+    /// it through the proxy.
     let primaryPlayerName: String?
-    /// Goal assist; for substitutions the OUTGOING player.
+    /// Goal assist; for substitutions the INCOMING player (API-Football's
+    /// `assist` / Highlightly's `substituted`, normalized by the proxy).
     let outOrAssistPlayerName: String?
     let detail: String?
 
@@ -139,8 +142,15 @@ struct MatchEvent: Identifiable, Hashable {
         }
     }
 
-    /// Player leaving the pitch; nil unless the event is a substitution.
+    /// Player leaving the pitch (`player`, the starter going off); nil
+    /// unless the event is a substitution.
     var outPlayerName: String? {
+        type == .substitution ? primaryPlayerName : nil
+    }
+
+    /// Player joining the pitch (`assist` / `substituted`); nil unless the
+    /// event is a substitution.
+    var inPlayerName: String? {
         type == .substitution ? outOrAssistPlayerName : nil
     }
 

@@ -231,8 +231,10 @@ export function hlEventToAF(event: HLEvent): Record<string, unknown> {
   if (event.assist) comments.push(`${event.assist} (assist)`);
   if (event.substituted) comments.push(`${event.substituted} out, ${event.player ?? "?"} in`);
   // AF carries structured participants: goals put the assist in `assist`;
-  // substitutions put the OUT player in `assist` (IN player stays in
-  // `player`). Mirror that so a single iOS mapper reads both providers.
+  // substitutions put the OUT (starter) player in `player` and the IN
+  // (bench) player in `assist` — on both providers (HL natively marks the
+  // leaver in `player` and the incoming player in `substituted`). Mirror
+  // that so a single iOS mapper reads both providers.
   let assist: { id: number | null; name: string } | null = null;
   if (mapped.type === "Subst" && event.substituted) {
     assist = { id: null, name: event.substituted };

@@ -200,15 +200,16 @@ struct RemoteFixtureMappingTests {
     @Test("AF-native event fields map: stoppage, assists, penalty kinds, substitution in/out")
     func afNativeEvents() {
         // Exact fields from the captured live fixture 1557546 detail: goals
-        // carry `assist`; substitutions put the IN player in `player` and the
-        // OUT player in `assist`; `detail` distinguishes penalty and own-goal
-        // variants. Stoppage arrives as time.extra on 90+ events.
+        // carry `assist`; substitutions put the OUT (starter) player in
+        // `player` and the IN (bench) player in `assist` on BOTH providers;
+        // `detail` distinguishes penalty and own-goal variants. Stoppage
+        // arrives as time.extra on 90+ events.
         let json = """
         [
           { "time": {"elapsed": 90, "extra": 3}, "team": {"id": 47}, "type": "Goal", "detail": "Penalty",
             "player": {"id": 1, "name": "Kane"}, "assist": {"id": null, "name": null} },
           { "time": {"elapsed": 4, "extra": null}, "team": {"id": 47}, "type": "Goal", "detail": "Normal Goal",
-            "player": {"id": 2, "name": "Marmoush"}, "assist": {"id": 3, "name": "Tel"} },
+            "player": {"id": 2, "name": "Omar Marmoush"}, "assist": {"id": 3, "name": "M. Tel"} },
           { "time": {"elapsed": 33, "extra": null}, "team": {"id": 47}, "type": "Goal", "detail": "Own Goal",
             "player": {"id": 4, "name": "Van Dijk"}, "assist": null },
           { "time": {"elapsed": 55, "extra": null}, "team": {"id": 47}, "type": "Goal", "detail": "Missed Penalty",
@@ -221,12 +222,12 @@ struct RemoteFixtureMappingTests {
         #expect(events.count == 5)
         #expect(events[0].minute == 90 && events[0].addedTime == 3)
         #expect(events[0].type == .penalty)
-        #expect(events[1].assistName == "Tel")
+        #expect(events[1].assistName == "M. Tel")
         #expect(events[2].type == .ownGoal)
         #expect(events[3].type == .missedPenalty, "a missed penalty must never render as a goal")
         #expect(events[4].type == .substitution)
-        #expect(events[4].primaryPlayerName == "Richarlison", "AF puts the incoming player in `player`")
-        #expect(events[4].outPlayerName == "Bentancur", "AF puts the outgoing player in `assist` on substitutions")
+        #expect(events[4].outPlayerName == "Richarlison", "AF puts the OUT starter in `player`")
+        #expect(events[4].inPlayerName == "Bentancur", "AF puts the IN bench player in `assist`")
     }
 
     @Test("HL-normalized penalty and own-goal details map to the same kinds")
@@ -291,6 +292,44 @@ struct RemoteFixtureMappingTests {
         #expect(lineups.home.players[1].grid == GridPosition(row: 3, col: 2))
         #expect(lineups.home.substitutes.count == 1)
         #expect(lineups.home.substitutes[0].grid == nil, "bench entries carry no grid")
+    }
+
+    @Test("Grid column 1 is the team's own left — real Tottenham 4-2-3-1 from fixture 1557546")
+    func gridColumnDirectionRegression() throws {
+        // Full real startXI from the live fixture 1557546 detail payload.
+        // The direction is a provider contract, not a guess: Robertson lines
+        // up at left back (2:1) and Porro at right back (4:3), so col 1 must
+        // never be mirrored to the team's right. Rows count from the GK line.
+        let json = """
+        [{ "team": { "id": 47, "name": "Tottenham" }, "formation": "4-2-3-1",
+           "startXI": [
+             { "player": { "id": 265826, "pos": "G", "grid": "1:1", "name": "A. Kinský", "number": 31 } },
+             { "player": { "id": 265827, "pos": "D", "grid": "2:4", "name": "A. Gray", "number": 23 } },
+             { "player": { "id": 265828, "pos": "D", "grid": "2:3", "name": "J. van Hecke", "number": 6 } },
+             { "player": { "id": 265829, "pos": "D", "grid": "2:2", "name": "M. van de Ven", "number": 25 } },
+             { "player": { "id": 265830, "pos": "D", "grid": "2:1", "name": "A. Robertson", "number": 6 } },
+             { "player": { "id": 67972, "pos": "M", "grid": "3:2", "name": "C. Gallagher", "number": 8 } },
+             { "player": { "id": 265831, "pos": "M", "grid": "3:1", "name": "Mateus Fernandes", "number": 42 } },
+             { "player": { "id": 265832, "pos": "M", "grid": "4:3", "name": "Pedro Porro", "number": 20 } },
+             { "player": { "id": 265833, "pos": "M", "grid": "4:2", "name": "L. Bergvall", "number": 28 } },
+             { "player": { "id": 265834, "pos": "M", "grid": "4:1", "name": "M. Tel", "number": 11 } },
+             { "player": { "id": 265835, "pos": "F", "grid": "5:1", "name": "Omar Marmoush", "number": 7 } }
+           ],
+           "substitutes": [] },
+          { "team": { "id": 51, "name": "Brighton" }, "formation": "4-2-3-1",
+           "startXI": [ { "player": { "id": 129058, "pos": "G", "grid": "1:1", "name": "B. Verbruggen", "number": 1 } } ],
+           "substitutes": [] }]
+        """
+        let lineups = try #require(
+            APIFootballMapper.mapLineups(Data(json.utf8), homeTeamID: 47, awayTeamID: 51)
+        )
+        let grid = Dictionary(uniqueKeysWithValues: lineups.home.players.compactMap { p in
+            p.grid.map { (p.name, $0) }
+        })
+        #expect(grid["A. Robertson"] == GridPosition(row: 2, col: 1), "left back sits at col 1")
+        #expect(grid["A. Gray"] == GridPosition(row: 2, col: 4), "right back sits at the highest col")
+        #expect(grid["Pedro Porro"] == GridPosition(row: 4, col: 3), "right-sided midfielder stays right")
+        #expect(grid["Omar Marmoush"] == GridPosition(row: 5, col: 1), "the striker is on the front row")
     }
 
     @Test("Malformed grid strings degrade to no position, not a dropped player")

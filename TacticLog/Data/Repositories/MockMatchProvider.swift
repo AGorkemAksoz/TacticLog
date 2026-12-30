@@ -160,8 +160,8 @@ enum MockFootballData {
                 MatchEvent(id: 1, minute: 14, type: .goal, teamSide: .home, primaryPlayerName: "Saka", detail: "Assist: Ødegaard"),
                 MatchEvent(id: 2, minute: 22, type: .goal, teamSide: .away, primaryPlayerName: "Haaland", detail: "Assist: De Bruyne"),
                 MatchEvent(id: 3, minute: 41, type: .cardYellow, teamSide: .away, primaryPlayerName: "Rúben Dias", detail: nil),
-                MatchEvent(id: 4, minute: 58, type: .substitution, teamSide: .away, primaryPlayerName: "Foden", detail: "Off: Grealish"),
-                MatchEvent(id: 5, minute: 61, type: .substitution, teamSide: .home, primaryPlayerName: "Trossard", detail: "Off: Martinelli"),
+                MatchEvent(id: 4, minute: 58, type: .substitution, teamSide: .away, primaryPlayerName: "Grealish", outOrAssistPlayerName: "Foden", detail: nil),
+                MatchEvent(id: 5, minute: 61, type: .substitution, teamSide: .home, primaryPlayerName: "Martinelli", outOrAssistPlayerName: "Trossard", detail: nil),
             ]
         case 900_002:
             return [

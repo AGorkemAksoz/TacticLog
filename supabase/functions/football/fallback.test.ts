@@ -280,10 +280,12 @@ test("captured HL events normalize with stoppage time and team refs", () => {
 });
 
 test("HL events carry AF-structured assist and substitution direction", () => {
-  // API-Football puts the goal assist in `assist`, and for substitutions
-  // carries the IN player in `player` and the OUT player in `assist`.
-  // HL-normalized events must land in the same fields so one iOS mapper
-  // reads both providers.
+  // API-Football carries the goal assist in `assist`, and for substitutions
+  // the OUT (starter) player in `player` and the IN (bench) player in
+  // `assist` — verified against the live fixture 1557546 payload. HL uses
+  // the same direction natively (`player` = out, `substituted` = in), so
+  // hlEventToAF passes both through untouched and one iOS mapper reads
+  // either provider.
   const goal = hlEventToAF({ time: "12", type: "Goal", player: "Saka", assist: "Ødegaard" }) as any;
   assert.deepEqual(goal.assist, { id: null, name: "Ødegaard" });
   const sub = hlEventToAF({ time: "60", type: "Substitution", player: "In", substituted: "Out" }) as any;
@@ -291,6 +293,22 @@ test("HL events carry AF-structured assist and substitution direction", () => {
   assert.equal(sub.assist.name, "Out", "outgoing player travels in assist, matching AF");
   const card = hlEventToAF({ time: "77", type: "Yellow Card", player: "Rice" }) as any;
   assert.equal(card.assist, null, "cards carry no assist reference");
+});
+
+test("captured HL substitution keeps OUT in player and IN in assist", () => {
+  // Real event from fixtures_captures.json (Arsenal–Real Madrid): Lewis-
+  // Skelly started (line 3:1) and left at 45'; Bruno Guimarães was on the
+  // bench and came on. The normalized AF row must therefore travel as
+  // player = Lewis-Skelly (OUT), assist = Guimarães (IN).
+  const events = (captured.hl_detail_entry as any).events as any[];
+  const raw = events.find((e) => e.type === "Substitution" && e.player === "Myles Lewis-Skelly");
+  assert.ok(raw, "captured payload contains the 45' substitution");
+  const af = hlEventToAF(raw) as any;
+  assert.equal(af.type, "Subst");
+  assert.equal(af.time.elapsed, 45);
+  assert.equal(af.player.name, "Myles Lewis-Skelly", "OUTGOING player stays in player");
+  assert.equal(af.assist.name, "Bruno Guimarães", "INCOMING player rides in assist, matching AF");
+  assert.equal(af.team.id, 36526);
 });
 
 test("captured HL lineups flatten into AF startXI/substitutes", () => {
