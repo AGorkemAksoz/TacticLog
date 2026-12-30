@@ -255,7 +255,7 @@ struct RemoteFixtureMappingTests {
           { "time": {"elapsed": 55, "extra": null}, "team": {"id": 47}, "type": "Goal", "detail": "Missed Penalty",
             "player": {"id": 5, "name": "Haaland"}, "assist": null },
           { "time": {"elapsed": 45, "extra": null}, "team": {"id": 47}, "type": "subst", "detail": "Substitution 1",
-            "player": {"id": 6, "name": "Richarlison"}, "assist": {"id": 7, "name": "Bentancur"} }
+            "player": {"id": 67972, "name": "Conor Gallagher"}, "assist": {"id": 863, "name": "Rodrigo Bentancur"} }
         ]
         """
         let events = APIFootballMapper.mapEvents(Data(json.utf8), homeTeamID: 47, awayTeamID: 51)
@@ -266,8 +266,8 @@ struct RemoteFixtureMappingTests {
         #expect(events[2].type == .ownGoal)
         #expect(events[3].type == .missedPenalty, "a missed penalty must never render as a goal")
         #expect(events[4].type == .substitution)
-        #expect(events[4].outPlayerName == "Richarlison", "AF puts the OUT starter in `player`")
-        #expect(events[4].inPlayerName == "Bentancur", "AF puts the IN bench player in `assist`")
+        #expect(events[4].outPlayerName == "Conor Gallagher", "AF puts the OUT starter in `player` (real 1557546 row)")
+        #expect(events[4].inPlayerName == "Rodrigo Bentancur", "AF puts the IN bench player in `assist`")
     }
 
     @Test("HL-normalized penalty and own-goal details map to the same kinds")
