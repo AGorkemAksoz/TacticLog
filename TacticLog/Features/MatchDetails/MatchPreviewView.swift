@@ -161,23 +161,16 @@ struct MatchPreviewView: View {
 
     @ViewBuilder
     private func statusChip(for match: FootballMatch) -> some View {
-        if match.status.isLive, let minute = match.status.displayMinute {
-            TLLiveBadge(minuteText: minute)
-        } else if match.status.isFinished {
-            TLStatusPill(kind: .finished)
-        } else if case .halftime = match.status {
-            TLStatusPill(kind: .halftime)
-        } else if case .postponed = match.status {
-            TLStatusPill(kind: .postponed)
-        } else {
-            TLStatusPill(kind: .upcoming(kickoffTime(match)))
+        switch MatchPreviewChip.of(match) {
+        case .live(let minuteText):
+            TLLiveBadge(minuteText: minuteText)
+        case .pill(let kind):
+            TLStatusPill(kind: kind)
         }
     }
 
     private func kickoffTime(_ match: FootballMatch) -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm"
-        return formatter.string(from: match.kickoffDate)
+        return MatchPreviewChip.kickoffText(for: match)
     }
 
     // MARK: Lineups
@@ -468,5 +461,34 @@ struct MatchPreviewView: View {
         .padding(.top, TLSpacing.xs)
         .padding(.bottom, TLSpacing.sm)
         .background(TLColor.background)
+    }
+}
+
+/// Which chip the preview scoreboard shows for a fixture. The mapping is
+/// kept pure (and tested) because the header had its own copy that fell
+/// through to "Upcoming" for abandoned and cancelled matches — the same
+/// states MatchCardView badges explicitly.
+enum MatchPreviewChip: Equatable {
+    case live(minuteText: String)
+    case pill(TLStatusPill.Kind)
+
+    static func of(_ match: FootballMatch) -> MatchPreviewChip {
+        if match.status.isLive, let minute = match.status.displayMinute {
+            return .live(minuteText: minute)
+        }
+        if match.status.isFinished { return .pill(.finished) }
+        switch match.status {
+        case .halftime: return .pill(.halftime)
+        case .postponed: return .pill(.postponed)
+        case .abandoned: return .pill(.abandoned)
+        case .cancelled: return .pill(.cancelled)
+        default: return .pill(.upcoming(kickoffText(for: match)))
+        }
+    }
+
+    static func kickoffText(for match: FootballMatch) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        return formatter.string(from: match.kickoffDate)
     }
 }

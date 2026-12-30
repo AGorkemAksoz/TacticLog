@@ -124,6 +124,32 @@ struct MatchPreviewViewModelTests {
                 "My Journal can show the final result later without a provider call")
     }
 
+    @Test("preview chips badge abandoned and cancelled like the match cards")
+    func previewChipsMatchCardBadges() throws {
+        // MatchCardView badges Abandoned/Cancelled; the preview header had
+        // its own copy of the mapping and silently fell through to
+        // "Upcoming • HH:mm Kickoff" for both.
+        func chip(_ status: MatchStatus) -> MatchPreviewChip {
+            MatchPreviewChip.of(makeMatch(status: status))
+        }
+        #expect(chip(.abandoned) == .pill(.abandoned))
+        #expect(chip(.cancelled) == .pill(.cancelled))
+        #expect(chip(.postponed) == .pill(.postponed))
+        #expect(chip(.finished) == .pill(.finished))
+        // Halftime counts as live and carries a display minute, so both
+        // the card and the preview badge it with the minute, not a pill.
+        if case .live = chip(.halftime) {} else {
+            Issue.record("halftime keeps the minute badge, as on the card")
+        }
+        if case .live = chip(.live(minute: 63, elapsed: 66)) {} else {
+            Issue.record("a live fixture keeps the minute badge")
+        }
+        guard case .pill(.upcoming) = chip(.scheduled) else {
+            Issue.record("a scheduled fixture keeps the kickoff pill")
+            return
+        }
+    }
+
     @Test("a failed provider refresh says so and does not stamp Updated")
     func failedRefreshIsSurfacedNotStamped() async throws {
         // The fixture fetch fails while everything else answers fine: the

@@ -23,7 +23,7 @@ struct TLLiveBadge: View {
 
 /// Status pill used for upcoming / halftime / finished match states.
 struct TLStatusPill: View {
-    enum Kind {
+    enum Kind: Equatable {
         case upcoming(String)
         case halftime
         case finished
