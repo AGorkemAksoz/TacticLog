@@ -54,6 +54,22 @@ struct MatchPreviewView: View {
             if lineupsExpanded == nil, let viewModel {
                 lineupsExpanded = viewModel.match.status.isLive
             }
+            #if DEBUG
+            // Screenshot/QA seam: TL_TEST_START_TIMES=<n> runs the CTA's
+            // start path n times without a tap; the log line proves the
+            // idempotence (n=2 must still leave exactly one journal).
+            if let viewModel,
+               let times = ProcessInfo.processInfo.environment["TL_TEST_START_TIMES"],
+               let count = Int(times), count > 0 {
+                for _ in 0..<count { await viewModel.startAnalysis() }
+                let total = (try? await environment.journalRepository.allEntries().count) ?? -1
+                let mine = (try? await environment.journalRepository.journal(
+                    forFixtureId: viewModel.match.providerFixtureId,
+                    provider: viewModel.match.provider)) != nil ? 1 : 0
+                NSLog("TLQA start-times journalsTotal=%d journalForThisFixture=%d state=%@",
+                      total, mine, String(describing: viewModel.actionState))
+            }
+            #endif
         }
         // Live cadence: the proxy caches live answers for five minutes per
         // user, so refreshing any faster would only re-read the same data.

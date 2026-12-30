@@ -28,6 +28,18 @@ struct MatchesRootView: View {
             guard count == 0, let viewModel else { return }
             Task { await viewModel.refreshJournals() }
         }
+        #if DEBUG
+        .onChange(of: viewModel?.matches) { _, matches in
+            // Screenshot/QA seam: TL_TEST_OPEN_MATCH=<fixtureId> auto-pushes
+            // that fixture's detail screen once the list carries it.
+            guard let matches,
+                  let target = ProcessInfo.processInfo.environment["TL_TEST_OPEN_MATCH"],
+                  let id = Int(target), path.isEmpty,
+                  let match = matches.first(where: { $0.providerFixtureId == id })
+            else { return }
+            path.append(match)
+        }
+        #endif
         .task {
             if viewModel == nil {
                 let created = MatchesViewModel(
