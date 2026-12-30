@@ -76,9 +76,30 @@ struct TimelineSorterTests {
         }
     }
 
-    @Test("Items sort by minute ascending")
-    func ascending() {
+    @Test("Snapshot stoppage minutes order like every other item kind")
+    func snapshotStoppageOrdering() {
+        // A board saved at 90+5 is (minute 90, addedTime 5). The sorter must
+        // read TacticalSnapshot.addedTime — ignoring it would interleave the
+        // snapshot at 90+0, ahead of a real 90+2 goal.
+        let snapshot = TacticalSnapshot(
+            journalId: journal().id,
+            teamSide: .home,
+            minute: 90,
+            addedTime: 5,
+            phase: .inPossession,
+            payload: SnapshotPayload(formationLabel: nil, players: [], annotations: [])
+        )
         let items: [TimelineItem] = [
+            .snapshot(snapshot),
+            .matchEvent(MatchEvent(id: 1, minute: 90, addedTime: 2, type: .goal, teamSide: .home,
+                                   primaryPlayerName: nil, detail: nil)),
+        ]
+        let sorted = TimelineSorter.sorted(items)
+        #expect(sorted.map(\.addedTime) == [2, 5], "90'2 event sorts before the 90+5 snapshot")
+    }
+
+    @Test("Items sort by minute ascending")
+    func ascending() {        let items: [TimelineItem] = [
             .matchEvent(event(id: 1, minute: 61)),
             .observation(note(minute: 14)),
             .matchEvent(event(id: 2, minute: 22)),

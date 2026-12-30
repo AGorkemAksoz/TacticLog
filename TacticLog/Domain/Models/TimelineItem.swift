@@ -31,7 +31,7 @@ enum TimelineItem: Identifiable, Hashable {
         switch self {
         case .matchEvent(let event): event.addedTime
         case .observation(let note): note.addedTime
-        case .snapshot: nil
+        case .snapshot(let snapshot): snapshot.addedTime
         }
     }
 
