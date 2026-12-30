@@ -47,6 +47,10 @@ struct MatchCardView: View {
             }
         } else if case .postponed = match.status {
             TLStatusPill(kind: .postponed)
+        } else if case .abandoned = match.status {
+            TLStatusPill(kind: .abandoned)
+        } else if case .cancelled = match.status {
+            TLStatusPill(kind: .cancelled)
         } else {
             TLStatusPill(kind: .upcoming(kickoffText))
         }

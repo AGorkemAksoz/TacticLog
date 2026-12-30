@@ -28,6 +28,8 @@ struct TLStatusPill: View {
         case halftime
         case finished
         case postponed
+        case abandoned
+        case cancelled
 
         var text: String {
             switch self {
@@ -35,6 +37,8 @@ struct TLStatusPill: View {
             case .halftime: "HT"
             case .finished: "FT • Full Time"
             case .postponed: "Postponed"
+            case .abandoned: "Abandoned"
+            case .cancelled: "Cancelled"
             }
         }
     }

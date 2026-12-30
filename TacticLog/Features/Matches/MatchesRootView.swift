@@ -125,17 +125,6 @@ private struct MatchesContentView: View {
                     .foregroundStyle(TLColor.textSecondary)
             }
             Spacer()
-            NavigationLink {
-                JournalSearchPlaceholderView()
-            } label: {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 17, weight: .medium))
-                    .foregroundStyle(TLColor.textSecondary)
-                    .frame(width: 38, height: 38)
-                    .background(TLColor.surface)
-                    .clipShape(Circle())
-                    .overlay(Circle().strokeBorder(TLColor.divider, lineWidth: TLShape.borderWidth))
-            }
         }
         .padding(.top, TLSpacing.xs)
     }
@@ -266,13 +255,21 @@ private struct MatchesContentView: View {
         case .loaded:
             if viewModel.visibleMatches.isEmpty {
                 // Data exists for the day but the client-side filters hide it.
+                // When only the status segment is to blame, the way back is
+                // one tap to the segment that has games — not prose.
                 TLEmptyState(
                     systemImage: "line.3.horizontal.decrease.circle",
                     title: "No matches",
                     message: "Fixtures exist for this date, but your filters hide them.",
-                    actionTitle: viewModel.isFilteringActive ? "Clear filters" : nil
+                    actionTitle: viewModel.isFilteringActive
+                        ? "Clear filters"
+                        : (viewModel.segmentWithFixtures != nil ? "Show matches" : nil)
                 ) {
-                    viewModel.clearFilters()
+                    if viewModel.isFilteringActive {
+                        viewModel.clearFilters()
+                    } else {
+                        viewModel.showAvailableMatches()
+                    }
                 }
             } else {
                 LazyVStack(spacing: TLSpacing.sm) {
@@ -362,20 +359,6 @@ private struct MatchesContentView: View {
                 $0.start...$0.end.addingTimeInterval(-1)
             }
         }
-    }
-}
-
-/// Placeholder until global search lands with the Journal milestone.
-private struct JournalSearchPlaceholderView: View {
-    var body: some View {
-        TLEmptyState(
-            systemImage: "magnifyingglass",
-            title: "Search",
-            message: "Search will cover matches and journal entries."
-        )
-        .background(TLColor.background)
-        .navigationTitle("Search")
-        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

@@ -99,6 +99,10 @@ final class MatchesViewModel {
                     calendar.startOfDay(for: selectedDate).timeIntervalSinceReferenceDate,
                     forKey: Self.selectedDayDefaultsKey
                 )
+                // A segment tap is a decision about THIS day's list, not a
+                // permanent mode: moving to another day re-enables the smart
+                // default so the new day opens on whatever it actually has.
+                filterChosenByUser = false
             }
         }
     }
@@ -348,7 +352,33 @@ final class MatchesViewModel {
         case .live:
             return match.status.isLive
         case .finished:
-            return match.status.isFinished
+            // Abandoned and cancelled fixtures are final states with results
+            // that stand — they belong under Finished, never vanished or
+            // filed as upcoming. The card badges them distinctly.
+            switch match.status {
+            case .finished, .abandoned, .cancelled: return true
+            default: return false
+            }
+        }
+    }
+
+    /// The segment the filtered-empty state should point at: the first one
+    /// (Live, then Upcoming, then Finished) that actually holds fixtures of
+    /// the loaded day. nil when every segment is empty too, so the UI never
+    /// offers a jump into another void.
+    var segmentWithFixtures: StatusFilter? {
+        guard !matches.isEmpty else { return nil }
+        for candidate in [StatusFilter.live, .upcoming, .finished]
+        where matches.contains(where: { matchesStatusFilter($0, as: candidate) }) {
+            return candidate
+        }
+        return nil
+    }
+
+    /// The "Show matches" action of the filtered-empty state.
+    func showAvailableMatches() {
+        if let segment = segmentWithFixtures {
+            setUserStatusFilter(segment)
         }
     }
 

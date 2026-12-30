@@ -156,6 +156,116 @@ struct MatchesViewModelFilterTests {
 /// selected local calendar day — one request, that day only, never a
 /// range or a neighboring day. Loads are driven explicitly here the way
 /// `.task(id: queryIdentity)` drives them in the view.
+/// Review fixes: the status segment is a per-day decision, abandoned and
+/// cancelled fixtures are results the Finished list must show, and a
+/// segment emptied by the filter alone offers a way back to the games.
+@MainActor
+struct MatchesViewModelStatusSegmentTests {
+    /// Answers with different fixtures per queried day, like the real proxy.
+    private final class DayProvider: MatchProviding, @unchecked Sendable {
+        var dayFixtures: [Date: [FootballMatch]] = [:]
+        func matches(competitionID: Int?, on day: Date) async throws -> [FootballMatch] {
+            dayFixtures[day] ?? []
+        }
+        func match(fixtureID: Int) async throws -> FootballMatch? { nil }
+        func lineups(fixtureID: Int) async throws -> MatchLineups? { nil }
+        func events(fixtureID: Int) async throws -> [MatchEvent] { [] }
+    }
+
+    private func makeMatch(id: Int, status: MatchStatus, kickoff: Date) -> FootballMatch {
+        FootballMatch(
+            providerFixtureId: id,
+            homeTeam: Team(id: id * 10 + 1, name: "Home \(id)", code: "HOM"),
+            awayTeam: Team(id: id * 10 + 2, name: "Away \(id)", code: "AWY"),
+            competition: Competition(id: 39, name: "Test League", country: "Testland"),
+            kickoffDate: kickoff,
+            status: status,
+            score: nil
+        )
+    }
+
+    private func makeViewModel(provider: DayProvider) throws -> MatchesViewModel {
+        MatchesViewModel(
+            provider: provider,
+            journalRepository: try MatchesViewModelDateQueryTests.makeRepository(),
+            defaults: MatchesViewModelDateQueryTests.isolatedDefaults()
+        )
+    }
+
+    @Test("a manual segment pick applies to its day only; a new day re-applies the smart default")
+    func segmentChoiceIsScopedToTheDay() async throws {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: .now)
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: today)!
+        let provider = DayProvider()
+        provider.dayFixtures[today] = [
+            makeMatch(id: 1, status: .finished, kickoff: today.addingTimeInterval(3600)),
+        ]
+        provider.dayFixtures[tomorrow.addingTimeInterval(1)] = [
+            makeMatch(id: 2, status: .finished, kickoff: tomorrow.addingTimeInterval(3600)),
+        ]
+        let viewModel = try makeViewModel(provider: provider)
+        viewModel.selectedDate = today
+        await viewModel.load()
+
+        // Fully played day: smart default lands on Finished, user moves to
+        // Upcoming for this list only.
+        #expect(viewModel.statusFilter == .finished)
+        viewModel.setUserStatusFilter(.upcoming)
+
+        // Next day has a live match: the manual Upcoming must not follow
+        // the user across days; the smart default takes over again.
+        provider.dayFixtures[tomorrow] = [
+            makeMatch(id: 3, status: .live(minute: 60, elapsed: nil),
+                      kickoff: tomorrow.addingTimeInterval(7200)),
+        ]
+        viewModel.selectedDate = tomorrow
+        await viewModel.load()
+        #expect(viewModel.statusFilter == .live,
+                "changing day re-applies the smart default instead of keeping yesterday's pick")
+    }
+
+    @Test("abandoned and cancelled fixtures belong to the Finished segment")
+    func abandonedUnderFinished() async throws {
+        let today = Calendar.current.startOfDay(for: .now)
+        let provider = DayProvider()
+        provider.dayFixtures[today] = [
+            makeMatch(id: 1, status: .finished, kickoff: today.addingTimeInterval(3600)),
+            makeMatch(id: 2, status: .abandoned, kickoff: today.addingTimeInterval(3600)),
+            makeMatch(id: 3, status: .cancelled, kickoff: today.addingTimeInterval(3600)),
+        ]
+        let viewModel = try makeViewModel(provider: provider)
+        viewModel.selectedDate = today
+        await viewModel.load()
+        viewModel.setUserStatusFilter(.finished)
+        // A called-off match is a final state: hiding it in every segment
+        // makes the day look incomplete.
+        #expect(Set(viewModel.visibleMatches.map(\.providerFixtureId)) == [1, 2, 3],
+                "Finished lists finished, abandoned and cancelled results")
+    }
+
+    @Test("a segment emptied by the filter alone points at the segment with games")
+    func showMatchesSuggestion() async throws {
+        let today = Calendar.current.startOfDay(for: .now)
+        let provider = DayProvider()
+        provider.dayFixtures[today] = [
+            makeMatch(id: 1, status: .finished, kickoff: today.addingTimeInterval(3600)),
+            makeMatch(id: 2, status: .finished, kickoff: today.addingTimeInterval(7200)),
+        ]
+        let viewModel = try makeViewModel(provider: provider)
+        viewModel.selectedDate = today
+        await viewModel.load()
+        viewModel.setUserStatusFilter(.live)
+        #expect(viewModel.visibleMatches.isEmpty)
+        // The filtered-empty state needs an action, not just prose: name the
+        // segment that actually has fixtures and switch to it on tap.
+        #expect(viewModel.segmentWithFixtures == .finished)
+        viewModel.showAvailableMatches()
+        #expect(viewModel.statusFilter == .finished)
+        #expect(viewModel.visibleMatches.count == 2)
+    }
+}
+
 @MainActor
 struct MatchesViewModelDateQueryTests {
     private actor RecordingProvider: MatchProviding {
