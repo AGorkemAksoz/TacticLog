@@ -8,6 +8,15 @@ struct MatchPreviewView: View {
     @Environment(AppEnvironment.self) private var environment
     @State private var viewModel: MatchPreviewViewModel?
     @State private var showMatchRoom = false
+    /// Finished matches open with lineups folded away (design 11.22.19);
+    /// live matches open expanded (11.22.15). A user tap takes over after that.
+    @State private var lineupsExpanded: Bool?
+    @State private var lineupTeam: LineupTeam = .home
+
+    enum LineupTeam: String, CaseIterable, Identifiable {
+        case home, away
+        var id: Self { self }
+    }
 
     var body: some View {
         Group {
@@ -24,8 +33,13 @@ struct MatchPreviewView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Image(systemName: "bookmark")
-                    .foregroundStyle(TLColor.textSecondary)
+                Button {
+                    Task { await viewModel?.load() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .foregroundStyle(TLColor.textSecondary)
+                }
+                .accessibilityLabel("Refresh match data")
             }
         }
         .task {
@@ -37,6 +51,19 @@ struct MatchPreviewView: View {
                 )
             }
             await viewModel?.load()
+            if lineupsExpanded == nil, let viewModel {
+                lineupsExpanded = viewModel.match.status.isLive
+            }
+        }
+        // Live cadence: the proxy caches live answers for five minutes per
+        // user, so refreshing any faster would only re-read the same data.
+        .task(id: viewModel?.shouldPollForUpdates) {
+            guard viewModel?.shouldPollForUpdates == true else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(MatchPreviewViewModel.livePollInterval))
+                guard !Task.isCancelled else { return }
+                await viewModel?.load()
+            }
         }
         .navigationDestination(isPresented: $showMatchRoom) {
             if let journal = viewModel?.journal {
@@ -64,13 +91,17 @@ struct MatchPreviewView: View {
     // MARK: Header
 
     @MainActor
+    @ViewBuilder
     private func headerCard(_ viewModel: MatchPreviewViewModel) -> some View {
+        // Shadow the screen's input match: after a refresh the view model
+        // holds the newest status/score, and the scoreboard must show it.
+        let match = viewModel.match
         TLCard {
             VStack(spacing: TLSpacing.sm) {
                 HStack {
                     TLCompetitionPill(name: match.competition.name)
                     Spacer()
-                    statusChip
+                    statusChip(for: match)
                 }
                 HStack(spacing: TLSpacing.sm) {
                     VStack(spacing: TLSpacing.xs) {
@@ -85,7 +116,7 @@ struct MatchPreviewView: View {
                     }
                     .frame(maxWidth: .infinity)
                     VStack(spacing: TLSpacing.xxs) {
-                        Text(match.score?.display ?? kickoffTime)
+                        Text(match.score?.display ?? kickoffTime(match))
                             .font(match.score != nil ? TLFont.display : TLFont.display)
                             .foregroundStyle(TLColor.textPrimary)
                         if match.score != nil, let venue = match.venue {
@@ -113,7 +144,7 @@ struct MatchPreviewView: View {
     }
 
     @ViewBuilder
-    private var statusChip: some View {
+    private func statusChip(for match: FootballMatch) -> some View {
         if match.status.isLive, let minute = match.status.displayMinute {
             TLLiveBadge(minuteText: minute)
         } else if match.status.isFinished {
@@ -123,11 +154,11 @@ struct MatchPreviewView: View {
         } else if case .postponed = match.status {
             TLStatusPill(kind: .postponed)
         } else {
-            TLStatusPill(kind: .upcoming(kickoffTime))
+            TLStatusPill(kind: .upcoming(kickoffTime(match)))
         }
     }
 
-    private var kickoffTime: String {
+    private func kickoffTime(_ match: FootballMatch) -> String {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm"
         return formatter.string(from: match.kickoffDate)
@@ -136,33 +167,96 @@ struct MatchPreviewView: View {
     // MARK: Lineups
 
     @MainActor
+    @ViewBuilder
     private func lineupsSection(_ viewModel: MatchPreviewViewModel) -> some View {
+        let available = viewModel.lineups?.isAvailable == true
         VStack(alignment: .leading, spacing: TLSpacing.sm) {
             TLSectionHeader(title: "Starting Lineups", systemImage: "list.number") {
-                if let lineups = viewModel.lineups, lineups.isAvailable {
-                    TLTagChip(title: lineups.home.isConfirmed ? "Confirmed XI" : "Announced", systemImage: "checkmark")
-                } else {
+                if available {
                     TLTagChip(
-                        title: "Lineup Not Available",
-                        systemImage: "questionmark",
-                        color: TLColor.textSecondary,
-                        background: TLColor.secondarySurface
+                        title: viewModel.match.status.isLive ? "Confirmed XI" : "Confirmed lineups",
+                        systemImage: "checkmark"
                     )
                 }
             }
-            if let lineups = viewModel.lineups, lineups.isAvailable {
-                HStack(alignment: .top, spacing: TLSpacing.sm) {
-                    lineupColumn(lineups.home)
-                    lineupColumn(lineups.away)
-                }
+            if available {
+                lineupCard(viewModel)
+            } else if viewModel.lineupsLoadFailed {
+                lineupFailureCard(viewModel)
             } else {
                 TLCard {
                     TLEmptyState(
                         systemImage: "person.3.dash",
                         title: "Lineups not announced",
-                        message: "Confirmed starting XI will be available closer to kickoff."
+                        message: viewModel.match.status.isLive || viewModel.match.status.isFinished
+                            ? "The squads for this match were never confirmed."
+                            : "Confirmed starting XI will be available closer to kickoff."
                     )
                 }
+            }
+        }
+    }
+
+    /// Announced lineups: a collapsible card (finished matches open folded,
+    /// live matches open expanded) with a Home/Away switch inside.
+    @MainActor
+    @ViewBuilder
+    private func lineupCard(_ viewModel: MatchPreviewViewModel) -> some View {
+        let lineups = viewModel.lineups!
+        TLCard {
+            Button {
+                withAnimation(.snappy) { lineupsExpanded = !(lineupsExpanded ?? false) }
+            } label: {
+                HStack(spacing: TLSpacing.xs) {
+                    Text("Lineup & Formation")
+                        .font(TLFont.captionMedium)
+                        .foregroundStyle(TLColor.textPrimary)
+                    Spacer()
+                    Image(systemName: (lineupsExpanded ?? false) ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(TLColor.textSecondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Toggle lineup section")
+
+            if lineupsExpanded ?? false {
+                VStack(alignment: .leading, spacing: TLSpacing.sm) {
+                    TLSegmentedPicker(
+                        options: LineupTeam.allCases,
+                        title: { team in
+                            team == .home ? viewModel.match.homeTeam.name : viewModel.match.awayTeam.name
+                        },
+                        selection: $lineupTeam
+                    )
+                    lineupColumn(lineupTeam == .home ? lineups.home : lineups.away)
+                }
+                .padding(.top, TLSpacing.xs)
+            }
+        }
+    }
+
+    /// A failed lineups fetch is NOT "not announced": say it failed and let
+    /// the user retry, never claim the source has nothing.
+    @MainActor
+    private func lineupFailureCard(_ viewModel: MatchPreviewViewModel) -> some View {
+        TLCard {
+            HStack(spacing: TLSpacing.sm) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Lineups could not be loaded.")
+                        .font(TLFont.captionMedium)
+                        .foregroundStyle(TLColor.textPrimary)
+                    Text("This is a connection problem, not a missing lineup.")
+                        .font(TLFont.caption)
+                        .foregroundStyle(TLColor.textSecondary)
+                }
+                Spacer(minLength: TLSpacing.sm)
+                Button("Retry") {
+                    Task { await viewModel.load() }
+                }
+                .font(TLFont.captionMedium)
+                .foregroundStyle(TLColor.primary)
             }
         }
     }
@@ -200,6 +294,29 @@ struct MatchPreviewView: View {
                             .foregroundStyle(TLColor.textPrimary)
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)
+                        Spacer(minLength: TLSpacing.xxs)
+                        Text(player.position.rawValue)
+                            .font(TLFont.label)
+                            .foregroundStyle(TLColor.textSecondary)
+                    }
+                }
+                if !lineup.substitutes.isEmpty {
+                    Text("Substitutes")
+                        .font(TLFont.label)
+                        .foregroundStyle(TLColor.textSecondary)
+                        .padding(.top, TLSpacing.xxs)
+                    ForEach(lineup.substitutes) { player in
+                        HStack(spacing: TLSpacing.xs) {
+                            Text(player.shirtNumber.map(String.init) ?? "–")
+                                .font(TLFont.label)
+                                .foregroundStyle(TLColor.textSecondary)
+                                .frame(width: 18, alignment: .trailing)
+                            Text(player.name)
+                                .font(TLFont.caption)
+                                .foregroundStyle(TLColor.textSecondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                        }
                     }
                 }
             }
@@ -249,10 +366,11 @@ struct MatchPreviewView: View {
     private func noteRow(_ note: MatchNote, viewModel: MatchPreviewViewModel) -> some View {
         VStack(alignment: .leading, spacing: TLSpacing.xs) {
             HStack(spacing: TLSpacing.xs) {
-                Text("\(viewModel.match.homeTeam.code) • \(note.category.title)")
+                Text(Self.noteLeadText(note, in: viewModel.match))
                     .font(TLFont.label)
                     .foregroundStyle(TLColor.primary)
-                Spacer()
+                    .lineLimit(1)
+                Spacer(minLength: TLSpacing.xs)
                 Text("User Observation")
                     .font(TLFont.label)
                     .foregroundStyle(TLColor.textSecondary)
@@ -263,24 +381,62 @@ struct MatchPreviewView: View {
         }
     }
 
+    /// "Arsenal • 58' • Pressing" — the design's note attribution: the team
+    /// the note is about (never silently the home side), the minute with
+    /// stoppage rendered 90+3, and the category.
+    static func noteLeadText(_ note: MatchNote, in match: FootballMatch) -> String {
+        let team: String
+        switch note.teamRef {
+        case .home: team = match.homeTeam.name
+        case .away: team = match.awayTeam.name
+        case .both: team = "Both teams"
+        }
+        var parts = [team]
+        if let minute = note.minute {
+            let label = (note.addedTime ?? 0) > 0 ? "\(minute)+\(note.addedTime!)" : "\(minute)"
+            parts.append("\(label)'")
+        }
+        parts.append(note.category.title)
+        return parts.joined(separator: " • ")
+    }
+
     // MARK: Footer CTA
 
     @MainActor
     private func footer(_ viewModel: MatchPreviewViewModel) -> some View {
         VStack(spacing: TLSpacing.xs) {
-            TLPrimaryButton(title: viewModel.actionState.buttonTitle, systemImage: "square.and.pencil") {
+            TLPrimaryButton(
+                title: viewModel.actionState.buttonTitle,
+                systemImage: "square.and.pencil",
+                isEnabled: !viewModel.isStartingAnalysis
+            ) {
                 Task {
                     if viewModel.journal == nil {
-                        await viewModel.startAnalysis()
+                        // Only open the room once a journal provably exists;
+                        // a failed start must not navigate into a void.
+                        guard await viewModel.startAnalysis() != nil else { return }
                     }
                     showMatchRoom = true
                 }
+            }
+            if let error = viewModel.startAnalysisError {
+                Text(error)
+                    .font(TLFont.caption)
+                    .foregroundStyle(TLColor.danger)
+                    .multilineTextAlignment(.center)
             }
             HStack(spacing: TLSpacing.xs) {
                 Circle()
                     .fill(TLColor.primary)
                     .frame(width: 5, height: 5)
                 Text(viewModel.actionState.footerHint)
+                    .font(TLFont.label)
+                    .foregroundStyle(TLColor.textSecondary)
+            }
+            // Honest freshness marker: when the scoreboard data was last
+            // known-good, without competing with the CTA for attention.
+            if let lastUpdated = viewModel.lastUpdated {
+                Text("Updated \(lastUpdated, format: .dateTime.hour().minute())")
                     .font(TLFont.label)
                     .foregroundStyle(TLColor.textSecondary)
             }

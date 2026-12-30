@@ -27,12 +27,26 @@ final class MatchPreviewViewModel {
         }
     }
 
+    /// Live refresh cadence. The proxy caches live fixture answers for 300 s
+    /// for every user, so polling faster cannot yield newer data — five
+    /// minutes is the honest floor and keeps the shared quota intact.
+    static let livePollInterval: TimeInterval = 300
+
     private(set) var match: FootballMatch
     private(set) var lineups: MatchLineups?
+    /// Lineups requested but not delivered because the request failed —
+    /// distinct from "not announced yet", which is a successful empty answer.
+    private(set) var lineupsLoadFailed = false
+    /// When the provider data on screen was last known-good; drives the
+    /// subtle "Updated HH:mm" marker.
+    private(set) var lastUpdated: Date?
     private(set) var notes: [MatchNote] = []
     private(set) var journal: MatchJournal?
     private(set) var isLoading = false
     var isStartingAnalysis = false
+    /// Message shown when tapping the CTA could not create/open a journal;
+    /// nil once a later attempt succeeds.
+    private(set) var startAnalysisError: String?
 
     private let provider: any MatchProviding
     private let journalRepository: any JournalRepository
@@ -48,28 +62,67 @@ final class MatchPreviewViewModel {
         return journal.analysisStatus == .completed ? .completed : .inProgress
     }
 
+    /// Whether the screen should keep refreshing itself: only while the
+    /// fixture is actually in play (see `MatchPreviewViewModel.livePollInterval`).
+    var shouldPollForUpdates: Bool { match.status.isLive }
+
+    /// Load (or re-load) provider data for this fixture. A successful match
+    /// fetch replaces the displayed state — status, score, venue — and keeps
+    /// the stored journal snapshot current so My Journal renders the result
+    /// later without another provider call.
     func load() async {
         isLoading = true
         defer { isLoading = false }
-        async let lineupsTask = try? provider.lineups(fixtureID: match.providerFixtureId, provider: match.provider)
+        async let matchTask = try? provider.match(
+            fixtureID: match.providerFixtureId, provider: match.provider)
+        async let lineupsTask: Result<MatchLineups?, any Error> = .init(catching: {
+            try await provider.lineups(fixtureID: match.providerFixtureId, provider: match.provider)
+        })
         async let journalTask = try? journalRepository.journal(
             forFixtureId: match.providerFixtureId, provider: match.provider
         )
-        let loadedLineups = await lineupsTask
-        let loadedJournal = await journalTask
-        self.lineups = loadedLineups
-        self.journal = loadedJournal
+        let refreshedMatch = await matchTask ?? nil
+        let lineupsOutcome = await lineupsTask
+        let loadedJournal = await journalTask ?? nil
+
+        if let refreshedMatch {
+            match = refreshedMatch
+            // Only an existing journal gets its snapshot refreshed; browsing
+            // a match must never create one by accident.
+            if loadedJournal != nil {
+                try? await journalRepository.refreshSnapshot(for: refreshedMatch)
+            }
+        }
+        switch lineupsOutcome {
+        case .success(let loaded):
+            lineups = loaded
+            lineupsLoadFailed = false
+        case .failure:
+            lineupsLoadFailed = true
+        }
+        journal = loadedJournal
         if let loadedJournal {
             notes = (try? await journalRepository.notes(journalId: loadedJournal.id)) ?? []
+        }
+        if refreshedMatch != nil || lineupsLoadFailed == false {
+            lastUpdated = .now
         }
     }
 
     /// Creates (or returns the existing) journal entry; never duplicates.
+    /// On failure the error is surfaced (`startAnalysisError`) so the CTA
+    /// can say so instead of opening a room without a journal.
     func startAnalysis() async -> MatchJournal? {
         isStartingAnalysis = true
         defer { isStartingAnalysis = false }
-        let created = try? await journalRepository.startAnalysis(for: match)
-        journal = created
-        return created
+        do {
+            let created = try await journalRepository.startAnalysis(for: match)
+            journal = created
+            startAnalysisError = nil
+            return created
+        } catch {
+            startAnalysisError = "Could not start the analysis. Please try again."
+            return nil
+        }
     }
 }
