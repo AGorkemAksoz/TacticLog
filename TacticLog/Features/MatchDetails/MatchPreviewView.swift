@@ -451,6 +451,13 @@ struct MatchPreviewView: View {
             }
             // Honest freshness marker: when the scoreboard data was last
             // known-good, without competing with the CTA for attention.
+            if viewModel.matchLoadFailed {
+                // The fixture fetch failed: the state above is stale, so
+                // say so instead of letting silence imply freshness.
+                Text("Couldn’t refresh — showing the last known state.")
+                    .font(TLFont.label)
+                    .foregroundStyle(TLColor.danger)
+            }
             if let lastUpdated = viewModel.lastUpdated {
                 Text("Updated \(lastUpdated, format: .dateTime.hour().minute())")
                     .font(TLFont.label)

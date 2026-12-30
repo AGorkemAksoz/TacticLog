@@ -37,6 +37,10 @@ final class MatchPreviewViewModel {
     /// Lineups requested but not delivered because the request failed —
     /// distinct from "not announced yet", which is a successful empty answer.
     private(set) var lineupsLoadFailed = false
+    /// The fixture refresh itself failed, so the match state on screen is
+    /// stale. The view must say so: silence plus an Updated stamp would
+    /// claim data that never arrived.
+    private(set) var matchLoadFailed = false
     /// When the provider data on screen was last known-good; drives the
     /// subtle "Updated HH:mm" marker.
     private(set) var lastUpdated: Date?
@@ -73,15 +77,20 @@ final class MatchPreviewViewModel {
     func load() async {
         isLoading = true
         defer { isLoading = false }
-        async let matchTask = try? provider.match(
-            fixtureID: match.providerFixtureId, provider: match.provider)
+        async let matchTask: Result<FootballMatch?, any Error> = .init(catching: {
+            try await provider.match(fixtureID: match.providerFixtureId, provider: match.provider)
+        })
         async let lineupsTask: Result<MatchLineups?, any Error> = .init(catching: {
             try await provider.lineups(fixtureID: match.providerFixtureId, provider: match.provider)
         })
         async let journalTask = try? journalRepository.journal(
             forFixtureId: match.providerFixtureId, provider: match.provider
         )
-        let refreshedMatch = await matchTask ?? nil
+        let matchOutcome = await matchTask
+        let refreshedMatch = try? matchOutcome.get()
+        // A thrown fetch means the state on screen is stale; a successful
+        // answer of nil (fixture gone upstream) is also not fresh data.
+        matchLoadFailed = refreshedMatch == nil
         let lineupsOutcome = await lineupsTask
         let loadedJournal = await journalTask ?? nil
 
@@ -104,7 +113,9 @@ final class MatchPreviewViewModel {
         if let loadedJournal {
             notes = (try? await journalRepository.notes(journalId: loadedJournal.id)) ?? []
         }
-        if refreshedMatch != nil || lineupsLoadFailed == false {
+        // Only fresh fixture data earns the stamp; a failed refresh keeps
+        // the previous marker (or none) because nothing on screen moved.
+        if refreshedMatch != nil {
             lastUpdated = .now
         }
     }

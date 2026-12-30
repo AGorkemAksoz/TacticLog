@@ -124,6 +124,46 @@ struct MatchPreviewViewModelTests {
                 "My Journal can show the final result later without a provider call")
     }
 
+    @Test("a failed provider refresh says so and does not stamp Updated")
+    func failedRefreshIsSurfacedNotStamped() async throws {
+        // The fixture fetch fails while everything else answers fine: the
+        // screen keeps the stale match state, so "Updated HH:mm" would be
+        // a lie and silence would read as "there is nothing new".
+        final class FlakyProvider: MatchProviding, @unchecked Sendable {
+            var matchFails = true
+            func matches(competitionID: Int?, on day: Date) async throws -> [FootballMatch] { [] }
+            func match(fixtureID: Int) async throws -> FootballMatch? {
+                if matchFails { throw MatchProviderError.unavailable }
+                return FootballMatch(
+                    providerFixtureId: 1557546,
+                    homeTeam: Team(id: 40, name: "Tottenham", code: "TOT"),
+                    awayTeam: Team(id: 51, name: "Brighton", code: "BHA"),
+                    competition: Competition(id: 39, name: "Premier League", country: "England"),
+                    kickoffDate: .now.addingTimeInterval(-3600),
+                    status: .live(minute: 60, elapsed: 60),
+                    score: MatchScore(home: 1, away: 0)
+                )
+            }
+            func lineups(fixtureID: Int) async throws -> MatchLineups? { nil }
+            func events(fixtureID: Int) async throws -> [MatchEvent] { [] }
+        }
+        let provider = FlakyProvider()
+        let viewModel = MatchPreviewViewModel(
+            match: makeMatch(status: .live(minute: 30, elapsed: 30)),
+            provider: provider,
+            journalRepository: LocalJournalRepository(container: try makeContainer())
+        )
+        await viewModel.load()
+        #expect(viewModel.matchLoadFailed, "the view must be able to show a refresh error")
+        #expect(viewModel.lastUpdated == nil, "no fresh match data means no Updated HH:mm stamp")
+
+        // Recovery: a later load that succeeds clears the notice and stamps.
+        provider.matchFails = false
+        await viewModel.load()
+        #expect(!viewModel.matchLoadFailed)
+        #expect(viewModel.lastUpdated != nil)
+    }
+
     @Test("starting twice yields exactly one journal")
     func startAnalysisIsIdempotent() async throws {
         let repository = LocalJournalRepository(container: try makeContainer())
