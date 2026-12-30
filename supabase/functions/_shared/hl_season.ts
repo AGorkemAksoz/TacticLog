@@ -470,7 +470,7 @@ export async function serveFixturesFromSeasonCache(
         const ms = f.date === undefined ? Number.NaN : Date.parse(f.date);
         return Number.isFinite(ms) && ms >= bounds.startMs && ms < bounds.endMs;
       })
-      .map((f) => hlFixtureToAF(f, league.afLeagueID)))
+      .map((f) => hlFixtureToAF(f, league.afLeagueID, (m) => deps.log(m))))
     .sort((a, b) => String((a.fixture as { date?: string })?.date ?? "")
       .localeCompare(String((b.fixture as { date?: string })?.date ?? "")));
 

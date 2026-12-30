@@ -262,6 +262,28 @@ test("HL status descriptions map to AF status codes", () => {
   assert.equal(hlStatusToAF({ description: "Second Half", clock: 78 }).short, "2H");
   assert.equal(hlStatusToAF({ description: "Postponed" }).short, "POSTP");
   assert.equal(hlStatusToAF({ description: "Cancelled" }).short, "CANC");
+  assert.equal(hlStatusToAF({ description: "Abandoned", clock: 70 }).short, "ABD");
+
+  // Knockout-phase states: AF has dedicated codes and the iOS mapper
+  // classifies each one (ET/BT/P/INT live, PEN finished). Guessing them
+  // as 1H/2H/NS loses the shootout clock and mis-stamps finished matches.
+  assert.equal(hlStatusToAF({ description: "Extra time", clock: 95 }).short, "ET");
+  assert.equal(hlStatusToAF({ description: "Break time", clock: 90 }).short, "BT");
+  assert.equal(hlStatusToAF({ description: "Penalties", clock: 120 }).short, "P");
+  assert.equal(hlStatusToAF({ description: "Interrupted", clock: 67 }).short, "INT");
+  assert.equal(hlStatusToAF({ description: "In progress", clock: 12 }).short, "LIVE");
+});
+
+test("hlStatusToAF logs unrecognized descriptions instead of guessing", () => {
+  const logged: string[] = [];
+  // An unknown label with a live clock still rides the clock heuristic —
+  // but loudly, so a new HL state surfaces in proxy logs, not silently.
+  assert.equal(hlStatusToAF({ description: "Warm-up", clock: 1 }, (d) => logged.push(d)).short, "LIVE");
+  assert.deepEqual(logged, ["Warm-up"]);
+  // Recognized and empty descriptions never spam the log.
+  hlStatusToAF({ description: "Second Half", clock: 60 }, (d) => logged.push(d));
+  hlStatusToAF({ description: null }, (d) => logged.push(d));
+  assert.deepEqual(logged, ["Warm-up"]);
 });
 
 test("captured HL events normalize with stoppage time and team refs", () => {
@@ -418,6 +440,26 @@ test("E2E: pinned highlightly detail normalizes captured events+lineups without 
   assert.equal(entry.lineups.length, 2);
   assert.equal(entry.lineups[0].formation, "4-2-3-1");
   assert.equal(h.calls.some((c) => c.url.host.includes("api-sports")), false);
+});
+
+test("E2E: 24 live HL detail polls stop re-fetching a complete lineup", async () => {
+  // iOS polls a live HL fixture every 5 min (matching the proxy's live
+  // TTL). Each poll outlives the previous cache entry, so 24 polls mean
+  // 24 upstream trips — but once a COMPLETE 11+11 lineup has been seen,
+  // re-fetching `/lineups` is pure waste: the XI never reverts. The first
+  // poll pays for lineups, the rest embed the cached payload, keeping the
+  // run well under budget instead of 2 per poll (48 requests).
+  const h = harness({
+    hl: (url) => url.pathname.startsWith("/lineups/")
+      ? hlBody(captured.hl_lineups)
+      : hlBody([{ ...captured.hl_detail_entry, state: { clock: 62, score: { current: "1 - 1", penalties: null }, description: "Second Half" } }]),
+  });
+  for (let poll = 0; poll < 24; poll++) {
+    const { json } = await h.invoke("fixtureDetail", { id: "1325474", provider: "highlightly" });
+    assert.equal(json.data[0].lineups.length, 2, `poll ${poll} must still carry lineups`);
+    h.advance(310); // outlive the 300 s live TTL, like the 5-min iOS poll
+  }
+  assert.equal(h.countHL(), 25, "one lineup fetch on the first poll, then matches-only");
 });
 
 test("E2E: pinned HL and auto day requests share one season load", async () => {

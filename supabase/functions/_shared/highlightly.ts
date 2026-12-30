@@ -30,6 +30,20 @@ const HL_MAX_PAGES = 5; // safety valve: a league-date query is single-page in p
 export const HL_LINEUP_WINDOW_MS = 2 * 60 * 60_000;
 /** Cache TTL applied to such far-future HL detail payloads (12 h). */
 export const HL_FAR_FUTURE_DETAIL_TTL_SECONDS = 12 * 3600;
+/** Once both XIs are complete (11+11) the lineup can only gain a coach
+ *  sent off — re-fetching it every 5-min live poll is pure waste. Detail
+ *  responses then reuse this payload instead of spending a `/lineups`
+ *  request per poll (24 live polls: 48 HL calls → 25). */
+const HL_LINEUPS_CACHE_PREFIX = "hl-lineups:";
+const HL_LINEUPS_CACHE_TTL_SECONDS = 12 * 3600;
+
+/** True when the raw `/lineups` payload lists 11 starters per side. */
+function hlLineupsComplete(data: unknown): boolean {
+  const typed = data as { homeTeam?: HLTeamLineup; awayTeam?: HLTeamLineup } | null;
+  const starters = (side: HLTeamLineup | undefined) =>
+    (side?.initialLineup ?? []).reduce((n, line) => n + (line?.length ?? 0), 0);
+  return starters(typed?.homeTeam) >= 11 && starters(typed?.awayTeam) >= 11;
+}
 
 // ---------------------------------------------------------------------------
 // Raw HL shapes (only the fields the normalizer reads).
@@ -179,21 +193,34 @@ export async function hlFetch(
  *  against APIFootballMapper.mapStatus). */
 export function hlStatusToAF(
   state: HLFixture["state"],
+  onUnknown?: (description: string) => void,
 ): { short: string; long: string; elapsed: number | null } {
   const desc = (state?.description ?? "").toLowerCase();
   const clock = typeof state?.clock === "number" ? state.clock : null;
   if (desc.includes("finish") || desc.includes("complete")) return { short: "FT", long: "Match Finished", elapsed: clock ?? 90 };
   if (desc.includes("halftime") || desc.includes("half-time") || desc.includes("half time")) return { short: "HT", long: "Halftime", elapsed: 45 };
+  // Knockout-phase states carry distinct AF codes; the iOS mapper treats
+  // ET/BT/P as live and only PEN (a result) as finished, so folding these
+  // into 1H/2H/NS would mis-stamp the fixture and its caches.
+  if (desc.includes("extra time") || desc.includes("extra-time")) return { short: "ET", long: "Extra Time", elapsed: clock };
+  if (desc.includes("break time") || desc.includes("half-time of extra")) return { short: "BT", long: "Break Time", elapsed: clock };
+  if (desc.includes("penalt")) return { short: "P", long: "Penalties", elapsed: clock };
+  if (desc.includes("interrupt")) return { short: "INT", long: "Interrupted", elapsed: clock };
   if (desc.includes("postpone")) return { short: "POSTP", long: "Postponed", elapsed: null };
   if (desc.includes("cancel")) return { short: "CANC", long: "Match Cancelled", elapsed: null };
   if (desc.includes("abandon")) return { short: "ABD", long: "Abandoned", elapsed: null };
   if (desc.includes("suspend")) return { short: "SUSP", long: "Match Suspended", elapsed: clock };
-  if (clock !== null || desc.includes("live") || desc.includes("first half") || desc.includes("second half")) {
-    const minute = clock ?? 1;
-    return minute > 45
-      ? { short: "2H", long: "Second Half", elapsed: minute }
-      : { short: "1H", long: "First Half", elapsed: minute };
+  if (desc.includes("first half")) return { short: "1H", long: "First Half", elapsed: clock };
+  if (desc.includes("second half")) return { short: "2H", long: "Second Half", elapsed: clock };
+  if (desc.includes("not started") || desc === "ns" || desc === "ns." || desc === "") {
+    // Empty descriptions pre-match are normal noise, not a new state.
+    return { short: "NS", long: "Not Started", elapsed: null };
   }
+  if (desc.includes("in progress") || desc.includes("live") || clock !== null) {
+    if (desc !== "in progress" && desc !== "live") onUnknown?.(state?.description ?? "");
+    return { short: "LIVE", long: "Live", elapsed: clock };
+  }
+  onUnknown?.(state?.description ?? "");
   return { short: "NS", long: "Not Started", elapsed: null };
 }
 
@@ -308,8 +335,14 @@ export function hlLineupsToAF(lineups: unknown): Record<string, unknown>[] {
 }
 
 /** One HL fixture → one AF `/fixtures` list entry. */
-export function hlFixtureToAF(entry: HLFixture, afLeagueID: number): Record<string, unknown> {
-  const status = hlStatusToAF(entry.state);
+export function hlFixtureToAF(
+  entry: HLFixture,
+  afLeagueID: number,
+  log?: (message: string) => void,
+): Record<string, unknown> {
+  const status = hlStatusToAF(entry.state, log === undefined
+    ? undefined
+    : (d) => log(`highlightly: unrecognized fixture state "${d}"`));
   const goals = hlScoreToAF(entry.state?.score?.current);
   const finished = status.short === "FT";
   return {
@@ -343,8 +376,9 @@ export function hlDetailToAF(
   entry: HLFixture,
   afLeagueID: number,
   lineupsPayload: unknown | null,
+  log?: (message: string) => void,
 ): Record<string, unknown> {
-  const detail = hlFixtureToAF(entry, afLeagueID);
+  const detail = hlFixtureToAF(entry, afLeagueID, log);
   return {
     ...detail,
     events: (entry.events ?? []).map(hlEventToAF),
@@ -376,6 +410,7 @@ export async function hlFixturesForLocalDay(
   timezone: string,
   hlLeagueID: number,
 ): Promise<HLListResult> {
+  const depsLog = (message: string) => deps.log(message);
   const bounds = localDayBounds(dateStr, timezone);
   const byID = new Map<number, HLFixture>();
   let lastQuota: QuotaSnapshot | null = null;
@@ -406,7 +441,7 @@ export async function hlFixturesForLocalDay(
       const ms = f.date === undefined ? Number.NaN : Date.parse(f.date);
       return Number.isFinite(ms) && ms >= bounds.startMs && ms < bounds.endMs;
     })
-    .map((f) => hlFixtureToAF(f, afLeagueID))
+    .map((f) => hlFixtureToAF(f, afLeagueID, depsLog))
     .sort((a, b) => {
       const date = (entry: Record<string, unknown>) => String((entry.fixture as { date?: string })?.date ?? "");
       return date(a).localeCompare(date(b));
@@ -438,6 +473,7 @@ export async function hlServeRequest(
   request: ProviderRequest,
 ): Promise<HLServeResult> {
   const quotas: QuotaSnapshot[] = [];
+  const depsLog = (message: string) => deps.log(message);
   const record = (q: QuotaSnapshot | null) => {
     if (q) quotas.push(q);
   };
@@ -503,9 +539,21 @@ export async function hlServeRequest(
   const farFuture = Number.isFinite(kickoffMs) && kickoffMs - deps.now() > HL_LINEUP_WINDOW_MS;
   let lineupsPayload: unknown | null = null;
   if (!farFuture) {
-    const lineups = await hlFetch(deps, `/lineups/${fixtureID}`, {});
-    record(lineups.ok ? lineups.quota : lineups.quota);
-    lineupsPayload = lineups.ok ? lineups.data : null;
+    // A complete XI never reverts, so once one is cached every later poll
+    // reuses it without an upstream `/lineups` call. Incomplete payloads
+    // (or none yet) keep polling until both sides list 11 starters.
+    const lineupCacheKey = HL_LINEUPS_CACHE_PREFIX + fixtureID;
+    const cached = await deps.cache.get(lineupCacheKey).catch(() => null);
+    if (cached !== null && cached.expiresAtMs > deps.now() && hlLineupsComplete(cached.value)) {
+      lineupsPayload = cached.value;
+    } else {
+      const lineups = await hlFetch(deps, `/lineups/${fixtureID}`, {});
+      record(lineups.ok ? lineups.quota : lineups.quota);
+      lineupsPayload = lineups.ok ? lineups.data : null;
+      if (lineups.ok && hlLineupsComplete(lineups.data)) {
+        await deps.cache.set(lineupCacheKey, lineups.data, HL_LINEUPS_CACHE_TTL_SECONDS).catch(() => {});
+      }
+    }
   }
   const afLeagueID = entry.league?.id !== undefined ? hlToAFLeagueID(entry.league.id) : null;
   if (afLeagueID === null) {
@@ -515,7 +563,7 @@ export async function hlServeRequest(
   }
   return {
     ok: true,
-    response: [hlDetailToAF(entry, afLeagueID ?? (entry.league?.id ?? 0), lineupsPayload)],
+    response: [hlDetailToAF(entry, afLeagueID ?? (entry.league?.id ?? 0), lineupsPayload, depsLog)],
     quota: lastQuota(),
     ttlHintSeconds: farFuture ? HL_FAR_FUTURE_DETAIL_TTL_SECONDS : undefined,
   };
