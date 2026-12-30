@@ -48,7 +48,10 @@ struct CrossProviderLinkingTests {
             provider: provider,
             homeTeam: Team(id: teamIdBase + 1, name: home, code: "CHE"),
             awayTeam: Team(id: teamIdBase + 2, name: away, code: "BHA"),
-            competition: Competition(id: league, name: "Premier League", country: "England"),
+            competition: Competition(
+                id: league,
+                name: league == 203 ? "Super Lig" : "Premier League",
+                country: "England"),
             kickoffDate: kickoff,
             status: .scheduled,
             score: nil,
@@ -221,6 +224,132 @@ struct CrossProviderLinkingTests {
         #expect(secondAgain?.updatedAt == seeded.first { $0.fixtureId == 1557547 }?.updatedAt)
         #expect(firstAgain?.linkedRefs.isEmpty == true)
         #expect(secondAgain?.linkedRefs.isEmpty == true)
+    }
+
+    // MARK: - Verified cross-provider name pairs
+
+    /// The real 2026-12-30 PL fixture, verbatim names from the saved
+    /// payloads: API-Football fixture 1557545 says "Newcastle",
+    /// Highlightly fixture 1325471579 says "Newcastle United"; both say
+    /// "Nottingham Forest", league 39, kickoff 2026-12-30T19:30Z.
+    @Test("The payload-verified Newcastle / Newcastle United pair links")
+    @MainActor
+    func verifiedNewcastlePairLinks() async throws {
+        let repo = try makeRepository()
+        let kickoff = Calendar.current.date(
+            from: { var c = DateComponents()
+                c.year = 2026; c.month = 12; c.day = 30; c.hour = 22; c.minute = 30; return c }()
+        )!
+        let af = match(
+            id: 1_557_545, provider: .apiFootball, kickoff: kickoff,
+            home: "Newcastle", away: "Nottingham Forest")
+        let started = try await repo.startAnalysis(for: af)
+
+        let hl = match(
+            id: 1_325_471_579, provider: .highlightly, kickoff: kickoff,
+            home: "Newcastle United", away: "Nottingham Forest", teamIdBase: 29_000)
+        let found = try await repo.journal(matching: hl)
+        #expect(found?.id == started.id)
+    }
+
+    @Test("Names that differ but are not a verified pair never link")
+    @MainActor
+    func unverifiedNamePairDoesNotLink() async throws {
+        let repo = try makeRepository()
+        let af = match(id: 1557546, provider: .apiFootball, kickoff: kickoff,
+                       home: "Manchester United", away: "Chelsea")
+        _ = try await repo.startAnalysis(for: af)
+
+        // "Man United" is the same club in speech, but no saved payload
+        // pairs it with "Manchester United": linking must not guess.
+        let other = match(
+            id: 1_325_060_567, provider: .highlightly, kickoff: kickoff,
+            home: "Man United", away: "Chelsea", teamIdBase: 900_000)
+        let found = try await repo.journal(matching: other)
+        #expect(found == nil)
+    }
+
+    // MARK: - Pre-competition-id snapshots (rule 4)
+
+    @Test("A journal stored without a competition id links on competition name")
+    @MainActor
+    func legacySnapshotWithoutCompetitionIdLinks() async throws {
+        let schema = Schema([
+            JournalRecord.self, NoteRecord.self, SnapshotRecord.self,
+            HalfTimeReviewRecord.self, PostMatchReviewRecord.self,
+            SyncCursorRecord.self,
+        ])
+        let container = try ModelContainer(
+            for: schema,
+            configurations: [ModelConfiguration(isStoredInMemoryOnly: true)]
+        )
+        let repo = LocalJournalRepository(container: container)
+        let context = container.mainContext
+
+        // A snapshot in the pre-M3 shape: no competitionID stored.
+        let af = match(id: 1_557_545, provider: .apiFootball, kickoff: kickoff)
+        var info = MatchSnapshotInfo(match: af)
+        info.competitionID = nil
+        let record = JournalRecord(
+            id: UUID(),
+            userId: await repo.currentUserId,
+            fixtureId: af.providerFixtureId,
+            providerRaw: af.provider.rawValue,
+            analysisStatusRaw: AnalysisStatus.inProgress.rawValue,
+            currentPhaseRaw: AnalysisPhase.preMatch.rawValue,
+            createdAt: .now,
+            updatedAt: .now,
+            matchSnapshotData: try JSONEncoder.tacticLog.encode(info)
+        )
+        context.insert(record)
+        try context.save()
+
+        let hl = match(
+            id: 1_325_060_567, provider: .highlightly, kickoff: kickoff, teamIdBase: 900_000)
+        let found = try await repo.journal(matching: hl)
+        #expect(found?.id == record.id)
+    }
+
+    @Test("A journal stored without a competition id does not link across competition names")
+    @MainActor
+    func legacySnapshotWithDifferentCompetitionNameDoesNotLink() async throws {
+        let schema = Schema([
+            JournalRecord.self, NoteRecord.self, SnapshotRecord.self,
+            HalfTimeReviewRecord.self, PostMatchReviewRecord.self,
+            SyncCursorRecord.self,
+        ])
+        let container = try ModelContainer(
+            for: schema,
+            configurations: [ModelConfiguration(isStoredInMemoryOnly: true)]
+        )
+        let repo = LocalJournalRepository(container: container)
+        let context = container.mainContext
+
+        var info = MatchSnapshotInfo(
+            match: match(id: 4500001, provider: .apiFootball, kickoff: kickoff,
+                         league: 203, home: "Galatasaray", away: "Fenerbahçe"))
+        info.competitionID = nil
+        let record = JournalRecord(
+            id: UUID(),
+            userId: await repo.currentUserId,
+            fixtureId: 4500001,
+            providerRaw: MatchDataProviderID.apiFootball.rawValue,
+            analysisStatusRaw: AnalysisStatus.inProgress.rawValue,
+            currentPhaseRaw: AnalysisPhase.preMatch.rawValue,
+            createdAt: .now,
+            updatedAt: .now,
+            matchSnapshotData: try JSONEncoder.tacticLog.encode(info)
+        )
+        context.insert(record)
+        try context.save()
+
+        // Same teams/kickoff shape as the Premier League test match: the
+        // stored competition name ("Super Lig") is the only discriminator.
+        let otherCompetition = match(
+            id: 1_325_060_999, provider: .highlightly, kickoff: kickoff,
+            home: "Galatasaray", away: "Fenerbahçe", teamIdBase: 900_000)
+        let found = try await repo.journal(matching: otherCompetition)
+        #expect(found == nil)
     }
 
     // MARK: - Listing (rule 6)
