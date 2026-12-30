@@ -95,6 +95,17 @@ final class SyncingJournalRepository: JournalRepository {
         return try await local.journal(forFixtureId: fixtureId, provider: provider)
     }
 
+    func journal(matching match: FootballMatch) async throws -> MatchJournal? {
+        adoptActiveIdentity()
+        // Linking inside the local store marks the journal dirty; the same
+        // sync schedule other mutations use picks the new reference up.
+        let journal = try await local.journal(matching: match)
+        if journal?.linkedRefs.isEmpty == false {
+            scheduleSync()
+        }
+        return journal
+    }
+
     @discardableResult
     func startAnalysis(for match: FootballMatch) async throws -> MatchJournal {
         adoptActiveIdentity()

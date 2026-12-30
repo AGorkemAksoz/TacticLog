@@ -47,6 +47,10 @@ struct MatchJournal: Identifiable, Hashable {
     var currentPhase: AnalysisPhase
     let createdAt: Date
     var updatedAt: Date
+    /// Additional (provider, fixture) addresses confirmed to be this same
+    /// real match by `MatchIdentity`. Written only by cross-provider
+    /// linking; empty on every journal created before it was linked.
+    var linkedRefs: [FixtureRef]
 
     init(
         id: UUID = UUID(),
@@ -56,7 +60,8 @@ struct MatchJournal: Identifiable, Hashable {
         analysisStatus: AnalysisStatus = .inProgress,
         currentPhase: AnalysisPhase = .preMatch,
         createdAt: Date = .now,
-        updatedAt: Date = .now
+        updatedAt: Date = .now,
+        linkedRefs: [FixtureRef] = []
     ) {
         self.id = id
         self.userId = userId
@@ -66,5 +71,6 @@ struct MatchJournal: Identifiable, Hashable {
         self.currentPhase = currentPhase
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+        self.linkedRefs = linkedRefs
     }
 }

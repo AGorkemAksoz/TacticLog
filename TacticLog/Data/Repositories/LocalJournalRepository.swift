@@ -39,20 +39,82 @@ final class LocalJournalRepository: JournalRepository {
 
     func journal(forFixtureId fixtureId: Int, provider: MatchDataProviderID) async throws -> MatchJournal? {
         let records = try fetchJournalRecords()
-        guard let record = records.first(where: {
-            $0.fixtureId == fixtureId && $0.providerRaw == provider.rawValue
-        }) else { return nil }
+        guard let record = Self.record(matchingFixture: fixtureId, provider: provider, in: records)
+        else { return nil }
         return try Self.domainJournal(from: record)
+    }
+
+    /// Exact-address lookup including linked references: a journal linked
+    /// to (provider, fixture) answers the same as if that pair were its
+    /// primary key.
+    private static func record(
+        matchingFixture fixtureId: Int,
+        provider: MatchDataProviderID,
+        in records: [JournalRecord]
+    ) -> JournalRecord? {
+        let key = FixtureRef(provider: provider, fixtureId: fixtureId).storageKey
+        return records.first(where: {
+            ($0.fixtureId == fixtureId && $0.providerRaw == provider.rawValue)
+                || $0.linkedRefsRaw.contains(key)
+        })
+    }
+
+    func journal(matching match: FootballMatch) async throws -> MatchJournal? {
+        let context = container.mainContext
+        let records = try fetchJournalRecords()
+        if let exact = Self.record(
+            matchingFixture: match.providerFixtureId, provider: match.provider, in: records) {
+            return try Self.domainJournal(from: exact)
+        }
+        let candidates = records.filter { record in
+            guard let info = try? JSONDecoder.tacticLog.decode(
+                MatchSnapshotInfo.self, from: record.matchSnapshotData)
+            else { return false }
+            return MatchIdentity.isSameMatch(info, match)
+        }
+        // Zero misses; several is ambiguous — no link, no silent duplicate.
+        guard candidates.count == 1, let record = candidates.first else { return nil }
+        try Self.link(match, into: record)
+        try context.save()
+        return try Self.domainJournal(from: record)
+    }
+
+    /// Stores the newly seen (provider, fixture) address on the journal.
+    /// Notes, snapshots and reviews are untouched; only the journal row's
+    /// references and `updatedAt` move.
+    private static func link(_ match: FootballMatch, into record: JournalRecord) {
+        let key = FixtureRef(
+            provider: match.provider, fixtureId: match.providerFixtureId).storageKey
+        guard !record.linkedRefsRaw.contains(key) else { return }
+        record.linkedRefsRaw.append(key)
+        record.markLocalEdit()
     }
 
     @discardableResult
     func startAnalysis(for match: FootballMatch) async throws -> MatchJournal {
         let context = container.mainContext
-        let existing = try fetchJournalRecords().first {
-            $0.fixtureId == match.providerFixtureId && $0.providerRaw == match.provider.rawValue
-        }
-        if let existing {
+        let records = try fetchJournalRecords()
+        if let existing = Self.record(
+            matchingFixture: match.providerFixtureId, provider: match.provider, in: records) {
             return try Self.domainJournal(from: existing)
+        }
+        // Same real match under the other provider's id: open the existing
+        // journal (linking it) instead of creating a second one. Two or
+        // more candidates is the pre-existing-duplicate case: report it
+        // and leave every journal untouched.
+        let candidates = records.filter { record in
+            guard let info = try? JSONDecoder.tacticLog.decode(
+                MatchSnapshotInfo.self, from: record.matchSnapshotData)
+            else { return false }
+            return MatchIdentity.isSameMatch(info, match)
+        }
+        if candidates.count > 1 {
+            throw JournalRepositoryError.duplicateJournalsForMatch
+        }
+        if let linked = candidates.first {
+            try Self.link(match, into: linked)
+            try context.save()
+            return try Self.domainJournal(from: linked)
         }
 
         let now = Date()
@@ -155,9 +217,11 @@ final class LocalJournalRepository: JournalRepository {
 
     func refreshSnapshot(for match: FootballMatch) async throws -> MatchJournal {
         let context = container.mainContext
-        guard let record = try fetchJournalRecords().first(where: {
-            $0.fixtureId == match.providerFixtureId && $0.providerRaw == match.provider.rawValue
-        }) else {
+        guard let record = Self.record(
+            matchingFixture: match.providerFixtureId,
+            provider: match.provider,
+            in: try fetchJournalRecords()
+        ) else {
             // No journal yet: creating one stores the same enriched snapshot.
             return try await startAnalysis(for: match)
         }
@@ -342,7 +406,8 @@ final class LocalJournalRepository: JournalRepository {
             analysisStatus: status,
             currentPhase: phase,
             createdAt: record.createdAt,
-            updatedAt: record.updatedAt
+            updatedAt: record.updatedAt,
+            linkedRefs: record.linkedRefsRaw.compactMap(FixtureRef.init(storageKey:))
         )
     }
 

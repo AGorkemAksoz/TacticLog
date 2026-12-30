@@ -24,8 +24,17 @@ protocol JournalRepository: Sendable {
 
     /// Provider-pinned lookup: fixture ids repeat across providers, so a
     /// journal for a fixture discovered from one provider must be looked up
-    /// with that same provider.
+    /// with that same provider. Also answers when the fixture is addressed
+    /// through a linked reference stored on the journal.
     func journal(forFixtureId fixtureId: Int, provider: MatchDataProviderID) async throws -> MatchJournal?
+
+    /// Lookup by match identity for the cross-provider case: the exact
+    /// (provider, fixture) key first, then — only on a miss — the one
+    /// journal whose stored snapshot proves to be the same real match
+    /// (`MatchIdentity`). Exactly one match links (the new address is
+    /// stored on the journal); zero returns nil; several is ambiguous and
+    /// returns nil without touching anything.
+    func journal(matching match: FootballMatch) async throws -> MatchJournal?
 
     /// Returns the existing journal when present, otherwise creates one and
     /// persists the match snapshot info with it.
@@ -69,10 +78,21 @@ enum JournalRepositoryError: Error, Equatable {
     case journalNotFound(UUID)
     case encodingFailed
     case decodingFailed
+    /// Two journals already exist for one real match and the identity-based
+    /// lookup cannot pick between them: nothing links, nothing is created,
+    /// and the caller reports the case instead of opening a third journal.
+    case duplicateJournalsForMatch
 }
 
 extension JournalRepository {
     func journal(forFixtureId fixtureId: Int, provider: MatchDataProviderID) async throws -> MatchJournal? {
         try await journal(forFixtureId: fixtureId)
+    }
+
+    /// Default: exact lookup only, no identity linking. The local store
+    /// overrides this with the full cross-provider link rule.
+    func journal(matching match: FootballMatch) async throws -> MatchJournal? {
+        try await journal(
+            forFixtureId: match.providerFixtureId, provider: match.provider)
     }
 }

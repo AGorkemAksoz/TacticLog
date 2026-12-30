@@ -49,6 +49,9 @@ final class MatchesViewModel {
 
     private(set) var matches: [FootballMatch] = []
     private(set) var journalsByFixture: [JournalKey: MatchJournal] = [:]
+    /// Journal rows with their stored snapshots, kept for identity-based
+    /// badge lookup when a fixture arrives under the other provider's id.
+    private(set) var journalEntries: [JournalEntry] = []
     private(set) var phase: LoadPhase = .loading
     /// The last successful load could not refresh every competition (the
     /// proxy served part of the day from a stale copy) — the list shows a
@@ -181,7 +184,17 @@ final class MatchesViewModel {
     }
 
     func journal(for match: FootballMatch) -> MatchJournal? {
-        journalsByFixture[JournalKey(provider: match.provider, fixtureId: match.providerFixtureId)]
+        if let exact = journalsByFixture[
+            JournalKey(provider: match.provider, fixtureId: match.providerFixtureId)] {
+            return exact
+        }
+        // The journal may exist under the other provider's id: same link
+        // rule as the repository (competition + kickoff + normalized names),
+        // so the badge survives the provider switch even before the match
+        // is ever opened and linked.
+        return journalEntries
+            .first { MatchIdentity.isSameMatch($0.matchInfo, match) }?
+            .journal
     }
 
     func analysisState(for match: FootballMatch) -> TLAnalysisBadge.State {
@@ -248,6 +261,7 @@ final class MatchesViewModel {
         // off screen.
         matches = []
         journalsByFixture = [:]
+        journalEntries = []
         isPartialDay = false
 
         // Deterministic plan limitation: answer it locally, without burning
@@ -383,12 +397,19 @@ final class MatchesViewModel {
     }
 
     private func rebuildJournalIndex(from entries: [JournalEntry]) {
-        journalsByFixture = Dictionary(
-            uniqueKeysWithValues: entries.map {
-                (JournalKey(provider: $0.matchInfo.provider ?? .apiFootball,
-                            fixtureId: $0.matchInfo.fixtureId), $0.journal)
+        journalEntries = entries
+        var index: [JournalKey: MatchJournal] = [:]
+        for entry in entries {
+            index[JournalKey(
+                provider: entry.matchInfo.provider ?? .apiFootball,
+                fixtureId: entry.matchInfo.fixtureId)] = entry.journal
+            // Linked references are exact hits too (rule: linking stores
+            // the newly seen address for the next open).
+            for ref in entry.journal.linkedRefs {
+                index[JournalKey(provider: ref.provider, fixtureId: ref.fixtureId)] = entry.journal
             }
-        )
+        }
+        journalsByFixture = index
     }
 
     /// Re-reads the local journal store after returning from a match screen

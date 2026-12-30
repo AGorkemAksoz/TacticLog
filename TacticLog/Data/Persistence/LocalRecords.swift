@@ -19,6 +19,10 @@ final class JournalRecord {
     /// `match_journals` — is (user, provider, fixture). Default-valued for
     /// lightweight migration of pre-fallback stores.
     var providerRaw: String = MatchDataProviderID.apiFootball.rawValue
+    /// Extra `FixtureRef.storageKey` values confirmed to name this same
+    /// real match on another provider. Default-valued so pre-linking rows
+    /// migrate and open unchanged.
+    var linkedRefsRaw: [String] = []
     var analysisStatusRaw: String
     var currentPhaseRaw: String
     var createdAt: Date

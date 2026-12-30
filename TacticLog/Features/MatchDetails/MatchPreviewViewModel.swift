@@ -83,9 +83,7 @@ final class MatchPreviewViewModel {
         async let lineupsTask: Result<MatchLineups?, any Error> = .init(catching: {
             try await provider.lineups(fixtureID: match.providerFixtureId, provider: match.provider)
         })
-        async let journalTask = try? journalRepository.journal(
-            forFixtureId: match.providerFixtureId, provider: match.provider
-        )
+        async let journalTask = try? journalRepository.journal(matching: match)
         let matchOutcome = await matchTask
         let refreshedMatch = try? matchOutcome.get()
         // A thrown fetch means the state on screen is stale; a successful
@@ -131,6 +129,11 @@ final class MatchPreviewViewModel {
             journal = created
             startAnalysisError = nil
             return created
+        } catch JournalRepositoryError.duplicateJournalsForMatch {
+            // Two journals already exist for this real match; linking
+            // refuses to pick one or add a third, so say so plainly.
+            startAnalysisError = "Two analyses already exist for this match. Open one from My Journal."
+            return nil
         } catch {
             startAnalysisError = "Could not start the analysis. Please try again."
             return nil
