@@ -719,3 +719,154 @@ struct MatchesViewModelLifecycleTests {
                 "every request — including retries — names only the selected day")
     }
 }
+
+// MARK: - M3-B: default filter, empty vs filtered-empty, journal badges
+
+@MainActor
+struct MatchesViewModelBStatesTests {
+    private actor StubProvider: MatchProviding {
+        var fixtures: [FootballMatch] = []
+        private(set) var queryCount = 0
+        func setFixtures(_ fixtures: [FootballMatch]) { self.fixtures = fixtures }
+        func matches(competitionID: Int?, on day: Date) async throws -> [FootballMatch] {
+            queryCount += 1
+            return fixtures
+        }
+        func match(fixtureID: Int) async throws -> FootballMatch? { nil }
+        func lineups(fixtureID: Int) async throws -> MatchLineups? { nil }
+        func events(fixtureID: Int) async throws -> [MatchEvent] { [] }
+    }
+
+    private func makeMatch(
+        id: Int,
+        status: MatchStatus,
+        home: String = "Home FC",
+        competitionID: Int = 39
+    ) -> FootballMatch {
+        FootballMatch(
+            providerFixtureId: id,
+            homeTeam: Team(id: id * 10 + 1, name: home, code: "HOM"),
+            awayTeam: Team(id: id * 10 + 2, name: "Away FC", code: "AWY"),
+            competition: Competition(id: competitionID, name: "Test League", country: "Testland"),
+            kickoffDate: .now,
+            status: status
+        )
+    }
+
+    private func makeViewModel(provider: any MatchProviding) throws -> MatchesViewModel {
+        MatchesViewModel(
+            provider: provider,
+            journalRepository: try MatchesViewModelDateQueryTests.makeRepository(),
+            defaults: MatchesViewModelDateQueryTests.isolatedDefaults()
+        )
+    }
+
+    @Test("an untouched filter opens on Live when the day has live matches")
+    func smartDefaultPrefersLive() async throws {
+        let provider = StubProvider()
+        await provider.setFixtures([
+            makeMatch(id: 1, status: .scheduled),
+            makeMatch(id: 2, status: .live(minute: 30, elapsed: 30)),
+        ])
+        let viewModel = try makeViewModel(provider: provider)
+        await viewModel.load()
+        #expect(viewModel.statusFilter == .live)
+        #expect(viewModel.visibleMatches.map(\.providerFixtureId) == [2])
+    }
+
+    @Test("an untouched filter opens on Upcoming when nothing is live")
+    func smartDefaultFallsBackToUpcoming() async throws {
+        let provider = StubProvider()
+        await provider.setFixtures([
+            makeMatch(id: 1, status: .scheduled),
+            makeMatch(id: 3, status: .finished),
+        ])
+        let viewModel = try makeViewModel(provider: provider)
+        await viewModel.load()
+        #expect(viewModel.statusFilter == .upcoming)
+
+        // A fully played day lands on Finished rather than an empty Upcoming.
+        await provider.setFixtures([makeMatch(id: 3, status: .finished)])
+        let finishedOnly = try makeViewModel(provider: provider)
+        await finishedOnly.load()
+        #expect(finishedOnly.statusFilter == .finished)
+    }
+
+    @Test("a filter the user picked is never overridden by the smart default")
+    func manualFilterWins() async throws {
+        let provider = StubProvider()
+        await provider.setFixtures([makeMatch(id: 2, status: .live(minute: 30, elapsed: 30))])
+        let viewModel = try makeViewModel(provider: provider)
+        viewModel.setUserStatusFilter(.upcoming)
+        await viewModel.load()
+        #expect(viewModel.statusFilter == .upcoming)
+        #expect(viewModel.visibleMatches.isEmpty)
+    }
+
+    @Test("a truly empty day is distinct from a day emptied by filters")
+    func emptyVersusFilteredEmpty() async throws {
+        // No fixtures at all → .empty, nothing filterable.
+        let emptyProvider = StubProvider()
+        let emptyDay = try makeViewModel(provider: emptyProvider)
+        await emptyDay.load()
+        #expect(emptyDay.phase == .empty)
+        #expect(!emptyDay.isFilteringActive)
+
+        // Fixtures exist but the search hides them all → .loaded + filtered-empty.
+        let provider = StubProvider()
+        await provider.setFixtures([makeMatch(id: 1, status: .scheduled, home: "Arsenal")])
+        let viewModel = try makeViewModel(provider: provider)
+        viewModel.setUserStatusFilter(.upcoming)
+        viewModel.searchText = "Galatasaray"
+        await viewModel.load()
+        #expect(viewModel.phase == .loaded, "the day has data; only the filters hide it")
+        #expect(viewModel.visibleMatches.isEmpty)
+        #expect(viewModel.isFilteringActive)
+
+        viewModel.clearFilters()
+        #expect(viewModel.searchText.isEmpty)
+        #expect(viewModel.competitionFilter == nil)
+    }
+
+    @Test("search matches team and competition names case-insensitively")
+    func teamSearch() async throws {
+        let provider = StubProvider()
+        await provider.setFixtures([
+            makeMatch(id: 1, status: .scheduled, home: "Arsenal"),
+            makeMatch(id: 2, status: .scheduled, home: "Galatasaray", competitionID: 203),
+        ])
+        let viewModel = try makeViewModel(provider: provider)
+        viewModel.setUserStatusFilter(.upcoming)
+        await viewModel.load()
+        viewModel.searchText = "arsenal"
+        #expect(viewModel.visibleMatches.map(\.providerFixtureId) == [1])
+        viewModel.searchText = "super" // not in these names; competition is "Test League"
+        #expect(viewModel.visibleMatches.isEmpty)
+        viewModel.searchText = "test league"
+        #expect(viewModel.visibleMatches.count == 2)
+    }
+
+    @Test("journal badges refresh when returning to the list without reloading the day")
+    func badgeRefreshWithoutRefetch() async throws {
+        let provider = StubProvider()
+        await provider.setFixtures([makeMatch(id: 42, status: .scheduled)])
+        let repository = try MatchesViewModelDateQueryTests.makeRepository()
+        let viewModel = MatchesViewModel(
+            provider: provider,
+            journalRepository: repository,
+            defaults: MatchesViewModelDateQueryTests.isolatedDefaults()
+        )
+        await viewModel.load()
+        let match = try #require(viewModel.matches.first)
+        #expect(viewModel.analysisState(for: match) == .none)
+
+        // The user starts an analysis on the detail screen, then pops back:
+        // the list must show the badge again without a second provider call.
+        _ = try await repository.startAnalysis(for: match)
+        let requestsBefore = await provider.queryCount
+        await viewModel.refreshJournals()
+        #expect(viewModel.analysisState(for: match) == .inProgress)
+        #expect(await provider.queryCount == requestsBefore,
+                "badge refresh is repository-only — it never re-queries the provider")
+    }
+}

@@ -57,9 +57,35 @@ final class MatchesViewModel {
 
     /// Client-side filters: they reshape `visibleMatches` without ever
     /// re-querying the provider, so filter taps cannot fan out requests.
-    var statusFilter: StatusFilter = .live
+    /// Any explicit selection — tap or code — opts out of the adaptive
+    /// default forever after (the default itself only ever applies once).
+    var statusFilter: StatusFilter = .live {
+        didSet {
+            if !applyingAdaptiveFilter { filterChosenByUser = true }
+        }
+    }
     var competitionFilter: Int?
     var searchText = ""
+
+    /// Set by the UI when the user taps a status segment; until a selection
+    /// happens the filter follows the day's content (see
+    /// `applyAdaptiveStatusFilter`).
+    func setUserStatusFilter(_ filter: StatusFilter) {
+        statusFilter = filter
+    }
+
+    /// True when competition/search filters actively hide loaded fixtures —
+    /// what separates a genuinely empty day from a filtered-empty one.
+    var isFilteringActive: Bool {
+        competitionFilter != nil || !searchText.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    /// Resets the filters that can empty a loaded day (keeps the status
+    /// segment; it always shows something).
+    func clearFilters() {
+        competitionFilter = nil
+        searchText = ""
+    }
 
     /// The day the navigator points at. Defaults to the persisted day the
     /// user last navigated to, or today when nothing was saved; a persisted
@@ -85,6 +111,8 @@ final class MatchesViewModel {
     @ObservationIgnored private var inFlightTask: Task<Void, Never>?
     @ObservationIgnored private var generation: Int = 0
     @ObservationIgnored private var capabilities: ProviderCapabilities?
+    @ObservationIgnored private var filterChosenByUser = false
+    @ObservationIgnored private var applyingAdaptiveFilter = false
 
     /// What one provider request answers: the selected local calendar day.
     struct QueryIdentity: Hashable {
@@ -239,12 +267,8 @@ final class MatchesViewModel {
             guard myGeneration == generation, queryIdentity == identity else { return }
             matches = result.matches
             isPartialDay = result.partial
-            journalsByFixture = Dictionary(
-                uniqueKeysWithValues: journalEntries.map {
-                    (JournalKey(provider: $0.matchInfo.provider ?? .apiFootball,
-                                fixtureId: $0.matchInfo.fixtureId), $0.journal)
-                }
-            )
+            rebuildJournalIndex(from: journalEntries)
+            applyAdaptiveStatusFilter()
             phase = result.matches.isEmpty ? .empty : .loaded
         } catch is CancellationError {
             // Superseded by a newer selection or the view disappeared: the
@@ -293,7 +317,30 @@ final class MatchesViewModel {
     }
 
     private func matchesStatusFilter(_ match: FootballMatch) -> Bool {
-        switch statusFilter {
+        matchesStatusFilter(match, as: statusFilter)
+    }
+
+    /// Opening on the Live segment during a quiet afternoon shows an empty
+    /// list, which reads like a bug. Until the user taps a segment, the
+    /// selection follows the loaded day: Live when anything is in play,
+    /// otherwise Upcoming, falling back to Finished on a fully played day.
+    private func applyAdaptiveStatusFilter() {
+        guard !filterChosenByUser, !matches.isEmpty else { return }
+        let pick: StatusFilter
+        if matches.contains(where: { $0.status.isLive }) {
+            pick = .live
+        } else if matches.contains(where: { matchesStatusFilter($0, as: .upcoming) }) {
+            pick = .upcoming
+        } else {
+            pick = .finished
+        }
+        applyingAdaptiveFilter = true
+        statusFilter = pick
+        applyingAdaptiveFilter = false
+    }
+
+    private func matchesStatusFilter(_ match: FootballMatch, as filter: StatusFilter) -> Bool {
+        switch filter {
         case .upcoming:
             if case .scheduled = match.status { return true }
             if case .postponed = match.status { return true }
@@ -303,5 +350,28 @@ final class MatchesViewModel {
         case .finished:
             return match.status.isFinished
         }
+    }
+
+    private func rebuildJournalIndex(from entries: [JournalEntry]) {
+        journalsByFixture = Dictionary(
+            uniqueKeysWithValues: entries.map {
+                (JournalKey(provider: $0.matchInfo.provider ?? .apiFootball,
+                            fixtureId: $0.matchInfo.fixtureId), $0.journal)
+            }
+        )
+    }
+
+    /// Re-reads the local journal store after returning from a match screen
+    /// (an analysis may have started or completed there) without touching
+    /// the provider.
+    func refreshJournals() async {
+        guard let entries = try? await journalRepository.allEntries() else { return }
+        rebuildJournalIndex(from: entries)
+    }
+
+    /// The date range the date picker may offer: the proxy's live capability
+    /// report when known, else the provider's static window.
+    func supportedDateRange() async -> DateInterval? {
+        await effectiveDateRange()
     }
 }

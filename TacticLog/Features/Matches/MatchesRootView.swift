@@ -5,9 +5,12 @@ import SwiftUI
 struct MatchesRootView: View {
     @Environment(AppEnvironment.self) private var environment
     @State private var viewModel: MatchesViewModel?
+    /// Navigation is path-driven so the list can react to pops (a return
+    /// from the match screen refreshes journal badges without a refetch).
+    @State private var path = NavigationPath()
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             Group {
                 if let viewModel {
                     MatchesContentView(viewModel: viewModel)
@@ -20,6 +23,10 @@ struct MatchesRootView: View {
             .navigationDestination(for: FootballMatch.self) { match in
                 MatchPreviewView(match: match)
             }
+        }
+        .onChange(of: path.count) { _, count in
+            guard count == 0, let viewModel else { return }
+            Task { await viewModel.refreshJournals() }
         }
         .task {
             if viewModel == nil {
@@ -53,6 +60,8 @@ struct MatchesRootView: View {
 
 private struct MatchesContentView: View {
     @Bindable var viewModel: MatchesViewModel
+    @State private var showsDatePicker = false
+    @State private var pickerRange: ClosedRange<Date>?
 
     var body: some View {
         ScrollView {
@@ -61,7 +70,10 @@ private struct MatchesContentView: View {
                 TLSegmentedPicker(
                     options: MatchesViewModel.StatusFilter.allCases,
                     title: { $0.rawValue },
-                    selection: $viewModel.statusFilter
+                    selection: Binding(
+                        get: { viewModel.statusFilter },
+                        set: { viewModel.setUserStatusFilter($0) }
+                    )
                 )
                 competitionChips
                 dateNavigator
@@ -73,6 +85,11 @@ private struct MatchesContentView: View {
         .background(TLColor.background)
         .navigationTitle("Matches")
         .navigationBarTitleDisplayMode(.inline)
+        .searchable(
+            text: $viewModel.searchText,
+            placement: .navigationBarDrawer(displayMode: .automatic),
+            prompt: "Search teams or competitions"
+        )
         // The single load trigger: SwiftUI cancels the in-flight request the
         // moment the identity (selected day) changes and starts the new one,
         // so rapid navigation cannot interleave stale responses.
@@ -80,6 +97,9 @@ private struct MatchesContentView: View {
             await viewModel.load()
         }
         .refreshable { await viewModel.load() }
+        .sheet(isPresented: $showsDatePicker) {
+            datePickerSheet
+        }
     }
 
     private var header: some View {
@@ -117,12 +137,12 @@ private struct MatchesContentView: View {
                 ) {
                     viewModel.competitionFilter = nil
                 }
-                ForEach(MockFootballData.allCompetitions) { competition in
+                ForEach(CompetitionConfig.enabled, id: \.providerLeagueID) { entry in
                     TLFilterChip(
-                        title: competition.name,
-                        isSelected: viewModel.competitionFilter == competition.id
+                        title: entry.name,
+                        isSelected: viewModel.competitionFilter == entry.providerLeagueID
                     ) {
-                        viewModel.competitionFilter = competition.id
+                        viewModel.competitionFilter = entry.providerLeagueID
                     }
                 }
             }
@@ -143,9 +163,14 @@ private struct MatchesContentView: View {
                 Image(systemName: "calendar")
                     .font(.system(size: 13))
                     .foregroundStyle(TLColor.textSecondary)
-                Text(viewModel.selectedDate, format: .dateTime.weekday(.abbreviated).day().month(.abbreviated))
-                    .font(TLFont.captionMedium)
-                    .foregroundStyle(TLColor.textPrimary)
+                Button {
+                    showsDatePicker = true
+                } label: {
+                    Text(viewModel.selectedDate, format: .dateTime.weekday(.abbreviated).day().month(.abbreviated))
+                        .font(TLFont.captionMedium)
+                        .foregroundStyle(TLColor.textPrimary)
+                }
+                .accessibilityLabel("Choose date")
                 // The selected day is always explicit; today keeps its own
                 // marker in the screen header. Once navigated away, a compact
                 // action brings the user back in one tap.
@@ -218,20 +243,25 @@ private struct MatchesContentView: View {
                 if viewModel.isPartialDay {
                     partialNotice
                 }
+                // Genuinely nothing scheduled for the day — filters are not
+                // the reason, so say so and offer no filter reset.
                 TLEmptyState(
                     systemImage: "sportscourt",
                     title: "No matches",
-                    message: "No fixtures match the current filters."
+                    message: "No fixtures are scheduled for this date."
                 )
             }
         case .loaded:
             if viewModel.visibleMatches.isEmpty {
                 // Data exists for the day but the client-side filters hide it.
                 TLEmptyState(
-                    systemImage: "sportscourt",
+                    systemImage: "line.3.horizontal.decrease.circle",
                     title: "No matches",
-                    message: "No fixtures match the current filters."
-                )
+                    message: "Fixtures exist for this date, but your filters hide them.",
+                    actionTitle: viewModel.isFilteringActive ? "Clear filters" : nil
+                ) {
+                    viewModel.clearFilters()
+                }
             } else {
                 LazyVStack(spacing: TLSpacing.sm) {
                 if viewModel.isPartialDay {
@@ -277,6 +307,48 @@ private struct MatchesContentView: View {
     private func shiftDay(_ days: Int) {
         if let shifted = Calendar.current.date(byAdding: .day, value: days, to: viewModel.selectedDate) {
             viewModel.selectedDate = shifted
+        }
+    }
+
+    /// Direct day selection: jumping more than a day is one tap on the date
+    /// label instead of repeated stepper presses. The picker is clamped to
+    /// the window the data plan can actually answer.
+    private var datePickerSheet: some View {
+        VStack(spacing: TLSpacing.md) {
+            HStack {
+                Button("Cancel") { showsDatePicker = false }
+                    .foregroundStyle(TLColor.textSecondary)
+                Spacer()
+                Button("Today") {
+                    viewModel.goToToday()
+                    showsDatePicker = false
+                }
+                .foregroundStyle(TLColor.primary)
+            }
+            .font(TLFont.bodyMedium)
+            DatePicker(
+                "",
+                selection: Binding(
+                    get: { viewModel.selectedDate },
+                    set: { viewModel.selectedDate = Calendar.current.startOfDay(for: $0) }
+                ),
+                in: pickerRange ?? Date.distantPast...Date.distantFuture,
+                displayedComponents: .date
+            )
+            .datePickerStyle(.graphical)
+            .tint(TLColor.primary)
+            Button("Done") { showsDatePicker = false }
+                .font(TLFont.bodySemiBold)
+                .foregroundStyle(TLColor.primary)
+            Spacer()
+        }
+        .padding(TLSpacing.md)
+        .background(TLColor.background)
+        .presentationDetents([.medium])
+        .task {
+            pickerRange = await viewModel.supportedDateRange().map {
+                $0.start...$0.end.addingTimeInterval(-1)
+            }
         }
     }
 }
