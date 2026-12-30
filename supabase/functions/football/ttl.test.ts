@@ -34,6 +34,23 @@ test("an empty list keeps the base TTL", () => {
   assert.equal(ttlSecondsFor("fixtures", [], undefined, {}), DEFAULT_TTL_SECONDS.fixtures);
 });
 
+test("fixture-list TTL classification watches only the supported competitions", () => {
+  // The day response carries every league the provider key exposes, but
+  // TacticLog only delivers its enabled competitions. A live match in a
+  // competition nobody sees must not pin the shared day cache to the
+  // 5-min live TTL — and an all-finished supported day must not be held
+  // open by a third-division game still running.
+  const row = (leagueID: number, short: string) => ({ league: { id: leagueID }, fixture: { status: { short } } });
+  assert.equal(classifyFixtureStatus([row(39, "FT"), row(39, "NS"), row(71, "1H")]), "scheduled");
+  assert.equal(classifyFixtureStatus([row(2, "FT"), row(203, "AET"), row(55, "1H")]), "finished");
+  // Supported rows still decide both directions; rows without a league id
+  // (single-fixture payloads) always count.
+  assert.equal(classifyFixtureStatus([row(39, "1H"), row(71, "FT")]), "live");
+  assert.equal(classifyFixtureStatus([{ fixture: { status: { short: "2H" } } }]), "live");
+  // No supported rows at all: nothing to say, base TTL answers.
+  assert.equal(classifyFixtureStatus([row(88, "1H")]), undefined);
+});
+
 test("live operations cache at most one upstream call per five minutes", () => {
   // The app polls live fixtures once a minute; with a 300 s server TTL a
   // two-hour live match costs ≤ 25 API-Football units, fitting the free plan

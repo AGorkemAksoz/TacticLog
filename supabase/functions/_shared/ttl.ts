@@ -6,6 +6,7 @@
 // overridable through config.ttlOverrides / environment.
 
 import type { OperationName } from "./types.ts";
+import { HL_LEAGUE_IDS } from "./fallback.ts";
 import { FINISHED_STATUSES, LIVE_STATUSES } from "./operations.ts";
 
 export const DEFAULT_TTL_SECONDS: Record<OperationName, number> = {
@@ -35,14 +36,26 @@ const FINISHED_OVERRIDES: Partial<Record<OperationName, number>> = {
   events: 24 * 3600,
 };
 
+/** AF league ids TacticLog delivers — the Highlightly mapping table is
+ *  keyed by exactly this set (Super Lig 203, PL 39, UCL 2). */
+const SUPPORTED_AF_LEAGUE_IDS = new Set(Object.keys(HL_LEAGUE_IDS).map(Number));
+
 /** Classify a /fixtures (detail or list) provider payload by status short
- *  codes. A list spans every enabled competition for the day, so ALL rows
- *  are inspected: any live fixture keeps the day refreshing, and only an
+ *  codes. A list spans every competition the provider key exposes, but the
+ *  shared day cache is only ever read back for the app's enabled
+ *  competitions — so only rows from those decide the class: an off-catalogue
+ *  live match must not pin the day to the live TTL, and rows without a
+ *  league id (single-fixture payloads) always count. ALL relevant rows are
+ *  inspected: any live fixture keeps the day refreshing, and only an
  *  all-finished list is finished (reading the first row alone pinned a day
  *  with late kick-offs to the wrong TTL). Returns undefined when no status
  *  can be determined (empty or unrecognizable payload). */
 export function classifyFixtureStatus(payload: unknown): "live" | "finished" | "scheduled" | undefined {
   const shorts = fixtureRows(payload)
+    .filter((entry) => {
+      const leagueID = entry.league?.id;
+      return typeof leagueID !== "number" || SUPPORTED_AF_LEAGUE_IDS.has(leagueID);
+    })
     .map((entry) => entry.fixture?.status?.short)
     .filter((short): short is string => typeof short === "string")
     .map((short) => short.toUpperCase());
@@ -52,7 +65,7 @@ export function classifyFixtureStatus(payload: unknown): "live" | "finished" | "
   return "scheduled";
 }
 
-function fixtureRows(payload: unknown): { fixture?: { status?: { short?: string } } }[] {
+function fixtureRows(payload: unknown): { league?: { id?: number }; fixture?: { status?: { short?: string } } }[] {
   if (!Array.isArray(payload)) return [];
   return payload.filter(
     (entry): entry is { fixture?: { status?: { short?: string } } } =>
